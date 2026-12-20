@@ -1,0 +1,602 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>InkAlive v6 — Paper-to-Physics Vision Game Studio | DevOrbit</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700&family=JetBrains+Mono:wght@400;600&family=Space+Grotesk:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-icon" id="brand-icon" aria-hidden="true"></span>
+          <div>
+            <div class="brand-title-row">
+              <h1>InkAlive</h1>
+              <span class="version-pill">v6 Studio</span>
+            </div>
+            <p class="subtitle">9 Màu Mực • Cổng Hồng • Cửa Xoay • Web Worker CV • Chiến Dịch 12 Màn</p>
+          </div>
+        </div>
+
+        <nav class="mode-tabs" role="tablist" aria-label="Nguồn bản vẽ">
+          <button
+            class="tab-btn active"
+            data-mode="draw"
+            role="tab"
+            aria-selected="true"
+            aria-controls="paper-stage-panel"
+            tabindex="0"
+            type="button"
+          >
+            <span class="icon-slot" data-icon="pen"></span>
+            <span class="tab-label-full">Vẽ giấy ảo</span>
+            <span class="tab-label-short">Vẽ</span>
+          </button>
+          <button
+            class="tab-btn"
+            data-mode="camera"
+            role="tab"
+            aria-selected="false"
+            aria-controls="paper-stage-panel"
+            tabindex="-1"
+            type="button"
+          >
+            <span class="icon-slot" data-icon="camera"></span>
+            <span class="tab-label-full">Camera A4</span>
+            <span class="tab-label-short">Camera</span>
+          </button>
+          <button
+            class="tab-btn"
+            data-mode="upload"
+            role="tab"
+            aria-selected="false"
+            aria-controls="paper-stage-panel"
+            tabindex="-1"
+            type="button"
+          >
+            <span class="icon-slot" data-icon="upload"></span>
+            <span class="tab-label-full">Tải ảnh A4</span>
+            <span class="tab-label-short">Tải ảnh</span>
+          </button>
+        </nav>
+
+        <div class="topbar-actions">
+          <button
+            id="btn-sound-toggle"
+            class="btn btn-secondary"
+            type="button"
+            aria-pressed="true"
+            title="Bật/Tắt hiệu ứng âm thanh (Phím M)"
+          >
+            <span class="icon-slot" id="sound-icon-slot" data-icon="volumeOn"></span>
+            <span id="label-sound" class="hide-on-xs">Âm thanh</span>
+          </button>
+          <button id="btn-share-level" class="btn btn-secondary" type="button">
+            <span class="icon-slot" data-icon="share"></span>
+            <span class="hide-on-xs">Chia sẻ &amp; QR</span>
+          </button>
+          <button id="btn-scan-play" class="btn btn-primary" type="button">
+            <span class="icon-slot" data-icon="play"></span>
+            <span>Quét &amp; Chơi</span>
+            <span id="dirty-dot" class="dirty-dot hidden" aria-hidden="true"></span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Thanh chia sẻ URL + Mã QR Offline thuần TS + Xuất thẻ PNG -->
+      <section id="share-bar" class="share-bar hidden" aria-label="Chia sẻ màn chơi và mã QR">
+        <div class="share-bar-layout">
+          <div class="share-qr-box">
+            <canvas id="qr-canvas" width="240" height="240" aria-label="Mã QR mở màn chơi trên điện thoại"></canvas>
+            <span id="qr-status" class="muted">Quét bằng điện thoại</span>
+          </div>
+          <div class="share-controls-col">
+            <div class="share-row-top">
+              <span class="share-badge" id="share-meta">0.00 KB</span>
+              <input
+                id="input-share-url"
+                class="share-url-input"
+                type="text"
+                readonly
+                aria-label="Đường dẫn URL chia sẻ màn chơi"
+              />
+            </div>
+            <div class="share-row-actions">
+              <button id="btn-copy-share" class="mini-btn accent" type="button">
+                <span class="icon-slot" data-icon="copy"></span>
+                <span>Sao chép link</span>
+              </button>
+              <button id="btn-download-card" class="mini-btn" type="button">
+                <span class="icon-slot" data-icon="download"></span>
+                <span>Tải thẻ QR (PNG)</span>
+              </button>
+              <button id="btn-save-from-share" class="mini-btn" type="button">
+                <span class="icon-slot" data-icon="save"></span>
+                <span>Lưu vào InkVault</span>
+              </button>
+              <button id="btn-copy-ghost-share" class="mini-btn" type="button" title="Sao chép link kèm Ghost Kỷ lục để bạn bè đua cùng">
+                <span class="icon-slot" data-icon="ghost"></span>
+                <span>Link + Ghost</span>
+              </button>
+              <button id="btn-import-ghost" class="mini-btn" type="button" title="Nhập mã Ghost đối thủ (G1_...)">
+                <span>Nhập Ghost</span>
+              </button>
+              <button id="btn-close-share" class="mini-btn" type="button" aria-label="Đóng thanh chia sẻ">
+                Đóng
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <main class="workspace">
+        <!-- Left Studio Panel (Gọn gàng: Palette 2x3 + Accordions <details>) -->
+        <aside class="tool-panel" aria-label="Công cụ vẽ và cấu hình nhận diện">
+          <section class="card">
+            <div class="card-head">
+              <h2>9 màu mực &amp; Công cụ</h2>
+              <span class="badge-soft pink">v6 Pro</span>
+            </div>
+            <div
+              id="brush-palette"
+              class="palette-grid"
+              role="group"
+              aria-label="Bảng 9 màu mực vẽ"
+            ></div>
+
+            <div class="draw-tools-row" role="group" aria-label="Công cụ hình vẽ">
+              <button class="tool-chip active" data-tool="freehand" type="button" aria-pressed="true">
+                <span class="icon-slot" data-icon="pen"></span>
+                <span>Bút tay</span>
+              </button>
+              <button class="tool-chip" data-tool="line" type="button" aria-pressed="false" title="Giữ Shift khóa góc 45°">
+                <span class="icon-slot" data-icon="line"></span>
+                <span>Thẳng</span>
+              </button>
+              <button class="tool-chip" data-tool="circle" type="button" aria-pressed="false" title="Kéo vẽ hình tròn đặc (bánh xe/đích)">
+                <span class="icon-slot" data-icon="circle"></span>
+                <span>Tròn</span>
+              </button>
+            </div>
+
+            <!-- Thanh dán mẫu nhanh 1-click (Quick Stamp Blueprints) + Lưới Snap 20px -->
+            <div class="stamp-bar" role="group" aria-label="Dán nhanh cụm chi tiết">
+              <button class="stamp-btn" data-stamp="car" type="button" title="Dán nhanh xe 2 bánh Draw &amp; Weld">+ Xe</button>
+              <button class="stamp-btn" data-stamp="seesaw" type="button" title="Dán nhanh Bập Bênh 1 chấm tím">+ Bập bênh</button>
+              <button class="stamp-btn" data-stamp="hinge" type="button" title="Dán nhanh Cửa Xoay / Con Lắc lệch tâm">+ Cửa xoay</button>
+              <button class="stamp-btn" data-stamp="portal" type="button" title="Dán nhanh cặp Cổng dịch chuyển Hồng">+ Cổng</button>
+              <button class="stamp-btn" data-stamp="turbo" type="button" title="Dán nhanh dốc Turbo Cyan">+ Turbo</button>
+              <button class="stamp-btn" data-stamp="bounce" type="button" title="Dán nhanh bệ bật lò xo">+ Lò xo</button>
+              <button class="stamp-btn" data-stamp="star" type="button" title="Dán nhanh Sao Vàng thu thập">+ ★</button>
+              <button id="btn-grid-snap" class="stamp-btn" type="button" aria-pressed="false" title="Bật/Tắt lưới chấm &amp; hít lưới 20px">
+                <span class="icon-slot" data-icon="grid"></span>
+                <span>Lưới</span>
+              </button>
+            </div>
+
+            <label class="field">
+              <div class="field-row">
+                <span>Độ dày nét</span>
+                <strong id="label-brush" aria-hidden="true">12 px</strong>
+              </div>
+              <input id="input-brush" type="range" min="4" max="28" value="12" />
+            </label>
+
+            <div class="btn-grid-4">
+              <button id="btn-undo" class="mini-btn" type="button" disabled title="Hoàn tác (Ctrl+Z)">
+                <span class="icon-slot" data-icon="undo"></span>
+                <span>Lùi</span>
+              </button>
+              <button id="btn-redo" class="mini-btn" type="button" disabled title="Làm lại (Ctrl+Y)">
+                <span class="icon-slot" data-icon="redo"></span>
+                <span>Tới</span>
+              </button>
+              <button id="btn-eraser" class="mini-btn" type="button" aria-pressed="false" title="Bật/Tắt tẩy (Phím E)">
+                <span class="icon-slot" data-icon="eraser"></span>
+                <span>Tẩy</span>
+              </button>
+              <button id="btn-clear-paper" class="mini-btn" type="button" title="Xóa trắng tờ giấy">
+                <span>Xóa</span>
+              </button>
+            </div>
+
+            <div class="segmented" role="group" aria-label="Chọn kiểu vật thể điều khiển">
+              <button id="btn-mode-auto" class="seg-btn active" type="button" aria-pressed="true">
+                <span class="icon-slot" data-icon="car"></span>
+                <span>Tự động / Ghép xe</span>
+              </button>
+              <button id="btn-mode-ball" class="seg-btn" type="button" aria-pressed="false">
+                <span>Chỉ viên bi</span>
+              </button>
+            </div>
+            <p class="muted" id="entity-hint">
+              2 chấm tím = Xe • 1 chấm tím = Bập Bênh / Cửa Xoay • 2 chấm hồng = Cổng; phím <kbd>1–9</kbd> đổi màu.
+            </p>
+          </section>
+
+          <!-- Accordion 1: Chiến dịch 12 màn (3 Chapter) & InkVault có Thumbnail + Xuất/Nhập JSON -->
+          <details class="card accordion" open>
+            <summary class="accordion-summary">
+              <span>World Tour 12 màn &amp; InkVault</span>
+              <span class="badge-soft cyan" id="vault-count-badge">12 màn</span>
+            </summary>
+            <div class="accordion-body">
+              <div class="campaign-bar">
+                <button id="btn-start-campaign" class="mini-btn accent" type="button">
+                  <span class="icon-slot" data-icon="trophy"></span>
+                  <span id="label-campaign-btn">Chơi Chiến dịch 12 màn</span>
+                </button>
+                <span id="campaign-badge" class="badge-soft amber hidden"></span>
+              </div>
+              <div class="segmented" role="group" aria-label="Chuyển giữa Mẫu A4 và InkVault">
+                <button id="btn-tab-samples" class="seg-btn active" type="button" aria-pressed="true">
+                  <span>12 màn mẫu</span>
+                </button>
+                <button id="btn-tab-vault" class="seg-btn" type="button" aria-pressed="false">
+                  <span>Của tôi (Vault)</span>
+                </button>
+              </div>
+
+              <div id="sample-list" class="sample-list"></div>
+
+              <div id="vault-panel" class="vault-panel hidden">
+                <div class="vault-save-row">
+                  <input
+                    id="input-vault-name"
+                    class="vault-input"
+                    type="text"
+                    maxlength="48"
+                    placeholder="Đặt tên màn chơi..."
+                    aria-label="Tên màn chơi cần lưu vào InkVault"
+                  />
+                  <button id="btn-vault-save" class="mini-btn accent" type="button">
+                    <span class="icon-slot" data-icon="save"></span>
+                    <span>Lưu</span>
+                  </button>
+                </div>
+                <div class="vault-io-row">
+                  <button id="btn-vault-export" class="mini-btn" type="button" title="Xuất toàn bộ InkVault ra tệp JSON sao lưu">
+                    <span class="icon-slot" data-icon="download"></span>
+                    <span>Xuất JSON</span>
+                  </button>
+                  <button id="btn-vault-import" class="mini-btn" type="button" title="Nhập gói màn chơi .inkalive.json">
+                    <span class="icon-slot" data-icon="upload"></span>
+                    <span>Nhập JSON</span>
+                  </button>
+                  <input id="file-vault-import" type="file" accept=".json,application/json" hidden />
+                </div>
+                <button id="btn-restore-draft" class="mini-btn hidden" type="button">
+                  Khôi phục bản nháp gần nhất
+                </button>
+                <div id="vault-list" class="sample-list"></div>
+              </div>
+            </div>
+          </details>
+
+          <!-- Accordion 2: Computer Vision, X-Ray & Xuất tờ in A4 -->
+          <details class="card accordion" id="cv-accordion">
+            <summary class="accordion-summary">
+              <span>Computer Vision &amp; In A4</span>
+              <span class="summary-meta" id="cv-summary-inline">Sẵn sàng</span>
+            </summary>
+            <div class="accordion-body">
+              <label class="field">
+                <div class="field-row">
+                  <span>Ngưỡng tách mực</span>
+                  <strong id="label-threshold" aria-hidden="true">38</strong>
+                </div>
+                <input id="input-threshold" type="range" min="15" max="90" value="38" />
+              </label>
+              <label class="field">
+                <div class="field-row">
+                  <span>Độ mượt đa giác (RDP)</span>
+                  <strong id="label-epsilon" aria-hidden="true">2.4</strong>
+                </div>
+                <input id="input-epsilon" type="range" min="0.8" max="6" step="0.2" value="2.4" />
+              </label>
+              <label class="field">
+                <div class="field-row">
+                  <span>Chu kỳ quét Live-AR</span>
+                  <strong id="label-ar-interval" aria-hidden="true">1.0 s</strong>
+                </div>
+                <input id="input-ar-interval" type="range" min="600" max="2000" step="200" value="1000" />
+              </label>
+              <label class="checkbox-row">
+                <input id="chk-xray-overlay" type="checkbox" />
+                <span>Chế độ X-Ray (lớp màu phân loại CV)</span>
+              </label>
+              <label class="checkbox-row">
+                <input id="chk-auto-homography" type="checkbox" checked />
+                <span>Tự động nắn phẳng A4 (Homography 3×3)</span>
+              </label>
+              <label class="checkbox-row">
+                <input id="chk-auto-shutter" type="checkbox" checked />
+                <span>Camera tự chụp rảnh tay khi giữ yên 0.8s</span>
+              </label>
+              <label class="checkbox-row">
+                <input id="chk-debug-colliders" type="checkbox" checked />
+                <span>Hiển thị khung collider CV</span>
+              </label>
+              <div class="vault-io-row">
+                <button id="btn-calibrate-xray" class="mini-btn" type="button" aria-pressed="false" title="Bật X-Ray rồi chạm vào nét bị sai màu để hiệu chuẩn đèn/bút">
+                  Hiệu chuẩn 1-chạm
+                </button>
+                <button id="btn-reset-calibration" class="mini-btn hidden" type="button">
+                  Đặt lại màu
+                </button>
+              </div>
+              <button id="btn-print-a4" class="btn btn-secondary" type="button">
+                <span class="icon-slot" data-icon="download"></span>
+                <span>Tải tờ mẫu A4 để in &amp; vẽ (PNG)</span>
+              </button>
+              <div class="stats-box" id="cv-stats">
+                Chưa quét bản vẽ. Nhấn "Quét &amp; Chơi".
+              </div>
+            </div>
+          </details>
+        </aside>
+
+        <!-- Center Stage: Paper Input & Live Physics Game -->
+        <section class="stage-area">
+          <div class="stage-grid">
+            <!-- Input Stage (Paper / Camera / Upload + Homography Quad Editor + Loupe 2.5x) -->
+            <div
+              id="paper-stage-panel"
+              class="canvas-panel"
+              role="tabpanel"
+              aria-label="Khu vực tờ giấy đầu vào và nắn góc A4"
+            >
+              <div class="panel-header">
+                <span class="panel-title" id="input-panel-title">1. Tờ giấy đầu vào (A4)</span>
+                <div class="panel-inline-actions">
+                  <input id="file-upload" type="file" accept="image/*" hidden />
+                  <button id="btn-xray-quick" class="mini-btn" type="button" aria-pressed="false" title="Bật/Tắt lớp X-Ray CV">
+                    <span class="icon-slot" data-icon="eye"></span>
+                    <span>X-Ray</span>
+                  </button>
+                  <button id="btn-trigger-upload" class="mini-btn hidden" type="button">Chọn ảnh...</button>
+                  <button id="btn-start-camera" class="mini-btn hidden" type="button" aria-pressed="false">Bật Camera</button>
+                  <button id="btn-capture-frame" class="mini-btn accent hidden" type="button">Chụp &amp; Quét</button>
+                  <button id="btn-toggle-quad" class="mini-btn hidden" type="button" aria-pressed="false">
+                    <span class="icon-slot" data-icon="quad"></span>
+                    <span>Chỉnh 4 góc</span>
+                  </button>
+                  <button id="btn-auto-quad" class="mini-btn hidden" type="button">Tự tìm</button>
+                  <button id="btn-reset-quad" class="mini-btn hidden" type="button">Đặt lại</button>
+                  <button id="btn-cancel-quad" class="mini-btn hidden" type="button">Hủy</button>
+                  <button id="btn-apply-warp" class="mini-btn accent hidden" type="button">Nắn phẳng</button>
+                </div>
+              </div>
+
+              <!-- 2-Row Mobile Drawing Dock (chỉ hiện ở <= 820px khi ở chế độ Vẽ) -->
+              <div id="mobile-quick-bar" class="mobile-quick-bar" aria-label="Công cụ vẽ nhanh trên di động"></div>
+
+              <div class="canvas-wrap paper-wrap" id="paper-wrap">
+                <div class="canvas-clip">
+                  <canvas id="paper-canvas" width="900" height="600" aria-label="Khung vẽ giấy A4"></canvas>
+                  <canvas id="xray-canvas" class="preview-canvas hidden" width="900" height="600" aria-hidden="true"></canvas>
+                  <canvas id="paper-preview-canvas" class="preview-canvas" width="900" height="600" aria-hidden="true"></canvas>
+                  <video id="camera-video" class="camera-video hidden" playsinline autoplay muted></video>
+                  <svg
+                    id="camera-quad-svg"
+                    class="quad-svg hidden"
+                    viewBox="0 0 900 600"
+                    preserveAspectRatio="none"
+                    aria-hidden="true"
+                  >
+                    <polygon id="camera-quad-poly" class="quad-poly live" points="0,0 900,0 900,600 0,600" />
+                  </svg>
+                  <div id="camera-guide" class="camera-guide hidden" aria-hidden="true">
+                    <span>Đặt tờ giấy A4 trên nền bàn tối — Tự động bám 4 góc</span>
+                  </div>
+                  <div id="drop-overlay" class="drop-overlay hidden" aria-hidden="true">
+                    <span>Thả ảnh tờ giấy A4 vào đây để tự nắn phẳng &amp; chơi</span>
+                  </div>
+                  <div id="xray-calib-bar" class="xray-calib-bar hidden" role="group" aria-label="Hiệu chuẩn màu mực 1-chạm">
+                    <span class="xray-calib-label">Nét vừa chấm là màu nào?</span>
+                    <div class="xray-calib-chips">
+                      <button class="mini-btn" data-calib-role="bounce" type="button">Lò xo Dương</button>
+                      <button class="mini-btn" data-calib-role="turbo" type="button">Turbo Cyan</button>
+                      <button class="mini-btn" data-calib-role="hazard" type="button">Bẫy Đỏ</button>
+                      <button class="mini-btn" data-calib-role="spawn" type="button">Xuất phát Cam</button>
+                      <button class="mini-btn" data-calib-role="star" type="button">Sao Vàng</button>
+                      <button class="mini-btn" data-calib-role="goal" type="button">Đích Lá</button>
+                      <button class="mini-btn" data-calib-role="wheel" type="button">Bánh/Chốt Tím</button>
+                      <button class="mini-btn" data-calib-role="portal" type="button">Cổng Hồng</button>
+                      <button id="btn-close-calib" class="mini-btn" type="button">Hủy</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Interactive Homography 4-Corner Editor + Magnifier Loupe 2.5x -->
+                <div id="quad-editor" class="quad-editor hidden" role="group" aria-label="Chỉnh 4 góc nắn phẳng A4">
+                  <svg class="quad-svg" viewBox="0 0 900 600" preserveAspectRatio="none" aria-hidden="true">
+                    <polygon id="editor-quad-poly" class="quad-poly" points="120,80 780,80 820,520 80,520" />
+                  </svg>
+                  <canvas
+                    id="quad-loupe-canvas"
+                    class="quad-loupe hidden"
+                    width="112"
+                    height="112"
+                    aria-hidden="true"
+                  ></canvas>
+                  <button
+                    class="quad-handle"
+                    data-corner="0"
+                    type="button"
+                    aria-label="Góc trên-trái A4 (kéo hoặc dùng phím mũi tên)"
+                  >
+                    <span>TL</span>
+                  </button>
+                  <button
+                    class="quad-handle"
+                    data-corner="1"
+                    type="button"
+                    aria-label="Góc trên-phải A4 (kéo hoặc dùng phím mũi tên)"
+                  >
+                    <span>TR</span>
+                  </button>
+                  <button
+                    class="quad-handle"
+                    data-corner="2"
+                    type="button"
+                    aria-label="Góc dưới-phải A4 (kéo hoặc dùng phím mũi tên)"
+                  >
+                    <span>BR</span>
+                  </button>
+                  <button
+                    class="quad-handle"
+                    data-corner="3"
+                    type="button"
+                    aria-label="Góc dưới-trái A4 (kéo hoặc dùng phím mũi tên)"
+                  >
+                    <span>BL</span>
+                  </button>
+                </div>
+              </div>
+              <div class="input-footer-bar">
+                <span id="homography-status" class="muted" aria-live="polite">
+                  Sẵn sàng vẽ tay, kéo-thả ảnh A4 hoặc quét bằng Camera.
+                </span>
+              </div>
+            </div>
+
+            <!-- Output Physics Game Stage -->
+            <div id="game-panel" class="canvas-panel" role="region" aria-label="Khu vực sân chơi vật lý 2D">
+              <div class="panel-header">
+                <div class="panel-title-group">
+                  <span class="panel-title">2. Sân chơi vật lý</span>
+                  <span id="entity-badge" class="badge-soft cyan">Viên bi</span>
+                  <span id="best-record-badge" class="badge-soft amber hidden"></span>
+                </div>
+                <div class="panel-inline-actions">
+                  <button id="btn-live-ar" class="mini-btn" type="button" aria-pressed="false">
+                    <span class="icon-slot" data-icon="radar"></span>
+                    <span id="label-live-ar-btn">Live-AR (1.0s)</span>
+                  </button>
+                  <button id="btn-ghost-toggle" class="mini-btn active" type="button" aria-pressed="true" title="Hiện/Ẩn bóng ma Ghost đua song song">
+                    <span class="icon-slot" data-icon="ghost"></span>
+                    <span>Ghost</span>
+                  </button>
+                  <button id="btn-touch-pad" class="mini-btn" type="button" aria-pressed="false" title="Hiện/Ẩn tay cầm cảm ứng">
+                    <span class="icon-slot" data-icon="gamepad"></span>
+                    <span>Tay cầm</span>
+                  </button>
+                  <button id="btn-respawn" class="mini-btn" type="button" title="Hồi sinh (Phím R)">Hồi sinh</button>
+                  <button id="btn-tilt-sensor" class="mini-btn" type="button" aria-pressed="false">Nghiêng</button>
+                  <button id="btn-theater-mode" class="mini-btn" type="button" aria-pressed="false" title="Mở rộng chế độ Rạp hát (Phím F)">
+                    <span class="icon-slot" data-icon="maximize"></span>
+                  </button>
+                </div>
+              </div>
+              <div class="canvas-wrap game-wrap" id="game-wrap">
+                <canvas
+                  id="game-canvas"
+                  width="900"
+                  height="600"
+                  tabindex="0"
+                  aria-label="Sân chơi vật lý InkAlive"
+                ></canvas>
+                <div id="live-ar-pill" class="live-ar-pill hidden" role="status" aria-live="polite">
+                  <span class="live-dot" aria-hidden="true"></span>
+                  <span id="live-ar-text">LIVE-AR • Đang theo dõi 1.0s</span>
+                </div>
+                <div id="game-banner" class="game-banner hidden" role="status" aria-live="polite"></div>
+
+                <!-- Thẻ Chiến thắng 3 Sao + Kỷ lục + Ghost Replay -->
+                <div
+                  id="victory-card"
+                  class="victory-card hidden"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-labelledby="victory-title"
+                >
+                  <div class="victory-stars" id="victory-stars" aria-hidden="true"></div>
+                  <h3 id="victory-title">Về đích thành công!</h3>
+                  <p id="victory-stats" class="victory-stats">0.0s</p>
+                  <div class="victory-actions">
+                    <button id="btn-victory-replay" class="mini-btn accent" type="button">Chơi lại (R)</button>
+                    <button id="btn-victory-next" class="mini-btn" type="button">Màn tiếp</button>
+                    <button id="btn-victory-share" class="mini-btn" type="button">Chia sẻ QR</button>
+                    <button id="btn-victory-close" class="mini-btn" type="button">Đóng</button>
+                  </div>
+                </div>
+
+                <!-- Tay cầm cảm ứng đa chạm (nổi trên tablet/desktop, tự dock xuống dưới ở <= 480px) -->
+                <div id="touch-gamepad" class="touch-gamepad" role="group" aria-label="Điều khiển cảm ứng">
+                  <div class="touch-pad-left">
+                    <button
+                      id="pad-left"
+                      class="pad-btn"
+                      data-control="left"
+                      type="button"
+                      aria-label="Di chuyển sang trái"
+                    >
+                      <span class="icon-slot" data-icon="chevronLeft"></span>
+                    </button>
+                    <button
+                      id="pad-right"
+                      class="pad-btn"
+                      data-control="right"
+                      type="button"
+                      aria-label="Di chuyển sang phải"
+                    >
+                      <span class="icon-slot" data-icon="chevronRight"></span>
+                    </button>
+                  </div>
+                  <div class="touch-pad-right">
+                    <button
+                      id="pad-nitro"
+                      class="pad-btn pad-nitro hidden"
+                      data-control="nitro"
+                      type="button"
+                      aria-label="Kích hoạt Nitro tăng tốc xe"
+                    >
+                      <span class="icon-slot" data-icon="flame"></span>
+                    </button>
+                    <button
+                      id="pad-jump"
+                      class="pad-btn pad-jump"
+                      data-control="jump"
+                      type="button"
+                      aria-label="Bật nhảy hoặc lật xe"
+                    >
+                      <span class="icon-slot" data-icon="chevronUp"></span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <div class="game-controls-bar">
+                <div class="tilt-control">
+                  <label for="input-tilt">Trọng lực:</label>
+                  <input id="input-tilt" type="range" min="-45" max="45" value="0" />
+                  <span id="label-tilt">0°</span>
+                </div>
+                <div class="key-hints" id="key-hints">
+                  <span><kbd>A/D</kbd> Lăn bi</span>
+                  <span><kbd>Space</kbd> Nhảy</span>
+                  <span><kbd>R</kbd> Hồi sinh</span>
+                  <span><kbd>Click</kbd> Thả vị trí</span>
+                </div>
+                <span class="touch-hint">Dùng tay cầm bên trên hoặc nghiêng máy để chơi</span>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <div id="toast" class="toast" role="status" aria-live="polite">
+      <span id="toast-text"></span>
+      <button id="toast-action" class="mini-btn accent hidden" type="button">Hoàn tác</button>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
