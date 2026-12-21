@@ -1,6 +1,10 @@
 # InkAlive v6 — Paper-to-Physics Computer Vision Game Studio
 
-Biến bản vẽ trên giấy A4 (hoặc vẽ trực tiếp trên màn hình) thành màn chơi vật lý 2D ngay trên trình duyệt — **100% offline, Zero-Dependency Computer Vision (Web Worker), WebAudio, Level Codec v3, Ghost Challenge & QR Code ISO/IEC 18004** chỉ phụ thuộc duy nhất `matter-js`.
+Biến bản vẽ trên giấy A4 (hoặc vẽ trực tiếp trên màn hình) thành màn chơi vật lý 2D ngay trên trình duyệt — **100% offline PWA, Zero-Dependency Computer Vision (Web Worker), WebAudio, Level Codec v3, Ghost Challenge & QR Code ISO/IEC 18004** chỉ phụ thuộc duy nhất `matter-js`.
+
+> **Chơi trực tiếp (HTTPS — hỗ trợ Camera điện thoại & cài đặt PWA Offline):**
+> **https://thanhlampro1012.github.io/InkAlive/**
+> *(Trên điện thoại: mở link → nhấn "Thêm vào màn hình chính" để dùng cả khi không có mạng!)*
 
 ## Quy ước 9 màu mực v6 (bút lông / bút bi màu / bút dạ quang trên giấy A4 trắng)
 - **Đen:** Tường cứng, cầu dốc, mặt sàn — khung xe Draw & Weld, thanh Bập Bênh hoặc Cửa Xoay

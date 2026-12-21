@@ -19,12 +19,11 @@ import {
 import {
   CameraQuadLoop,
   drawContainOnDarkDesk,
-  drawVideoCoverToContext,
-  isQuadConvex,
-  renderQuadLoupeCanvas
+  drawVideoCoverToContext
 } from './app/cameraController';
 import { CampaignController } from './app/campaignController';
 import { renderSampleSheetsList, renderVaultItemsList } from './app/libraryController';
+import { QuadEditorController } from './app/quadEditorController';
 import {
   clearCalibrationProfile,
   exportVaultPackJson,
@@ -57,9 +56,7 @@ import { HistoryStack } from './ui/drawingHistory';
 import { ICONS, type IconName } from './ui/icons';
 import { CvWorkerClient } from './vision/cvWorkerClient';
 import {
-  createFullFrameCorners,
   detectPaperQuad,
-  orderQuadCorners,
   smoothQuadCorners,
   warpPerspectiveImageData,
   type PaperQuadDetection,
@@ -160,6 +157,11 @@ const btnSaveFromShare = document.getElementById('btn-save-from-share') as HTMLB
 const btnCopyGhostShare = document.getElementById('btn-copy-ghost-share') as HTMLButtonElement;
 const btnImportGhost = document.getElementById('btn-import-ghost') as HTMLButtonElement;
 const btnCloseShare = document.getElementById('btn-close-share') as HTMLButtonElement;
+const ghostImportRowEl = document.getElementById('ghost-import-row') as HTMLElement;
+const inputGhostToken = document.getElementById('input-ghost-token') as HTMLInputElement;
+const btnApplyGhost = document.getElementById('btn-apply-ghost') as HTMLButtonElement;
+const btnClearGhost = document.getElementById('btn-clear-ghost') as HTMLButtonElement;
+const btnCloseGhostImport = document.getElementById('btn-close-ghost-import') as HTMLButtonElement;
 const btnStartCampaign = document.getElementById('btn-start-campaign') as HTMLButtonElement;
 const labelCampaignBtn = document.getElementById('label-campaign-btn') as HTMLElement;
 const campaignBadgeEl = document.getElementById('campaign-badge') as HTMLElement;
@@ -293,8 +295,8 @@ let xrayRefreshTimer: number | null = null;
 
 let hasRawPhoto = false;
 let currentRawSourceId = 0;
+let liveArCameraInFlight = false;
 let quadEditorOpen = false;
-let editableQuad: QuadCorners = createFullFrameCorners(paperCanvas.width, paperCanvas.height);
 let lastQuadDetection: PaperQuadDetection | null = null;
 let lastScanResult: InkScanResult | null = null;
 let lastShareKbText = '0.00 KB';
@@ -370,6 +372,7 @@ function showBanner(msg: string, tone: 'win' | 'hazard'): void {
 
 function hideShareBar(): void {
   shareBarEl.classList.add('hidden');
+  ghostImportRowEl.classList.add('hidden');
 }
 
 function getModeRecordKey(baseLevelId: string, mode: 'ball' | 'vehicle'): string {
@@ -413,11 +416,16 @@ function clearStaleLevelHash(): void {
   }
 }
 
+function syncChallengeGhostUi(): void {
+  btnClearGhost.classList.toggle('hidden', campaignCtrl.getActiveChallenge() === null);
+}
+
 function clearChallengeGhost(): void {
   if (campaignCtrl.getActiveChallenge()) {
     campaignCtrl.clearChallenge();
     physicsWorld.setChallengeGhost(null);
   }
+  syncChallengeGhostUi();
 }
 
 function cancelActiveCampaign(reason?: string): void {
@@ -932,132 +940,76 @@ function initPalette(): void {
   syncPaletteUi();
 }
 
-// --- Homography 4-Corner Editor + Kính lúp Zoom 2.5× + Kiểm tra tứ giác lồi realtime ---
-function isEditableQuadConvex(quad: QuadCorners): boolean {
-  return isQuadConvex(quad);
-}
-
-function renderQuadLoupe(cornerX: number, cornerY: number): void {
-  renderQuadLoupeCanvas(rawSourceCanvas, quadLoupeCanvas, cornerX, cornerY);
-}
-
-function hideQuadLoupe(): void {
-  quadLoupeCanvas.classList.add('hidden');
-}
-
-function renderQuadEditorOverlay(): void {
-  const polyPoints = editableQuad
-    .map((p) => `${Math.round(p.x)},${Math.round(p.y)}`)
-    .join(' ');
-  editorQuadPoly.setAttribute('points', polyPoints);
-
-  const valid = isEditableQuadConvex(editableQuad);
-  editorQuadPoly.classList.toggle('invalid', !valid);
-  btnApplyWarp.disabled = !valid;
-  if (!valid) {
-    homographyStatusEl.textContent =
-      'Tứ giác bị lõm/tự cắt — Hãy kéo lại góc hoặc nhấn "Đặt lại"!';
-  } else if (quadEditorOpen) {
-    homographyStatusEl.textContent =
-      'Kéo 4 góc (có kính lúp 2.5×) hoặc dùng phím mũi tên, Esc để hủy, rồi nhấn "Nắn phẳng".';
-  }
-
-  quadHandleEls.forEach((handle, idx) => {
-    const pt = editableQuad[idx];
-    handle.style.left = `${(pt.x / paperCanvas.width) * 100}%`;
-    handle.style.top = `${(pt.y / paperCanvas.height) * 100}%`;
-  });
-}
+// --- Homography 4-Corner Editor + Kính lúp Zoom 2.5× (tách sang app/quadEditorController.ts) ---
+const quadEditorCtrl = new QuadEditorController({
+  paperCanvas,
+  paperCtx,
+  rawSourceCanvas,
+  rawSourceCtx,
+  quadBackupCanvas,
+  quadBackupCtx,
+  quadEditorEl,
+  editorQuadPoly,
+  quadLoupeCanvas,
+  quadHandleEls,
+  homographyStatusEl,
+  btnToggleQuad,
+  btnAutoQuad,
+  btnResetQuad,
+  btnCancelQuad,
+  btnApplyWarp,
+  getHasRawPhoto: () => hasRawPhoto,
+  isCameraRunning: () => mediaStream !== null,
+  isDrawMode: () => activeMode === 'draw',
+  isVictoryCardVisible,
+  onBeforeOpen: () => {
+    if (theaterModeActive) setTheaterMode(false);
+    if (liveArController.isRunning()) setLiveArEnabled(false);
+    if (xrayCalibMode) {
+      xrayCalibMode = false;
+      syncCalibrationUi();
+    }
+    hideVictoryCard();
+    hideShareBar();
+    cancelActiveStroke();
+    releaseAllPadButtons();
+  },
+  onSetControlsPaused: (paused) => physicsWorld.setControlsPaused(paused),
+  onSyncUiAfterToggle: (isDrawModeActive) => {
+    quadEditorOpen = quadEditorCtrl.isOpen();
+    paperCanvas.classList.toggle('is-draw-mode', isDrawModeActive);
+    syncMobileQuickBarVisibility();
+    syncXrayUi();
+  },
+  onAfterToggleRenderOverlay: () => {
+    quadEditorOpen = quadEditorCtrl.isOpen();
+    renderPaperPreviewOverlay();
+  },
+  onCaptureBackupSnapshot: () => {
+    pushPaperSnapshot(capturePaperSnapshot(quadEditorCtrl.isOpen() ? quadBackupCtx : paperCtx));
+  },
+  onPutWarpedImage: (img) => putImageDataOnCanvas(paperCtx, img),
+  onWarpApplied: (det) => {
+    lastQuadDetection = det;
+    runScanAndBuildGame('Homography 3×3', true, { saveAsDraft: true });
+    showToast('Đã nắn phẳng tờ giấy A4 và dựng màn chơi!');
+  },
+  onToast: showToast
+});
 
 function syncQuadActionButtons(): void {
-  const canShowQuad = hasRawPhoto && mediaStream === null;
-  const editorVisible = canShowQuad && quadEditorOpen;
-
-  btnToggleQuad.classList.toggle('hidden', !canShowQuad);
-  btnToggleQuad.classList.toggle('active', editorVisible);
-  btnToggleQuad.setAttribute('aria-pressed', String(editorVisible));
-  btnAutoQuad.classList.toggle('hidden', !editorVisible);
-  btnResetQuad.classList.toggle('hidden', !editorVisible);
-  btnCancelQuad.classList.toggle('hidden', !editorVisible);
-  btnApplyWarp.classList.toggle('hidden', !editorVisible);
-  quadEditorEl.classList.toggle('hidden', !editorVisible);
-  paperCanvas.classList.toggle('is-draw-mode', activeMode === 'draw' && !editorVisible);
-  syncMobileQuickBarVisibility();
-  syncXrayUi();
-}
-
-function openQuadEditor(): void {
-  if (!hasRawPhoto || mediaStream !== null) return;
-  if (theaterModeActive) setTheaterMode(false);
-  if (liveArController.isRunning()) setLiveArEnabled(false);
-  if (xrayCalibMode) {
-    xrayCalibMode = false;
-    syncCalibrationUi();
-  }
-  hideVictoryCard();
-  hideShareBar();
-  cancelActiveStroke();
-  releaseAllPadButtons();
-  if (!quadEditorOpen) {
-    quadBackupCtx.drawImage(paperCanvas, 0, 0, quadBackupCanvas.width, quadBackupCanvas.height);
-  }
-  quadEditorOpen = true;
-  physicsWorld.setControlsPaused(true);
-  paperCtx.drawImage(rawSourceCanvas, 0, 0, paperCanvas.width, paperCanvas.height);
-  renderQuadEditorOverlay();
-  syncQuadActionButtons();
-  renderPaperPreviewOverlay();
-  homographyStatusEl.textContent =
-    'Kéo 4 góc (có kính lúp 2.5×) hoặc dùng phím mũi tên, Esc để hủy, rồi nhấn "Nắn phẳng".';
+  quadEditorOpen = quadEditorCtrl.isOpen();
+  quadEditorCtrl.syncButtons();
 }
 
 function closeQuadEditor(restorePreviousCanvas: boolean): void {
-  draggingCornerIdx = null;
-  hideQuadLoupe();
-  if (!quadEditorOpen) return;
-  quadEditorOpen = false;
-  if (!isVictoryCardVisible()) {
-    physicsWorld.setControlsPaused(false);
-  }
-  if (restorePreviousCanvas) {
-    paperCtx.drawImage(quadBackupCanvas, 0, 0, paperCanvas.width, paperCanvas.height);
-  }
-  syncQuadActionButtons();
-  renderPaperPreviewOverlay();
+  quadEditorCtrl.closeEditor(restorePreviousCanvas);
+  quadEditorOpen = quadEditorCtrl.isOpen();
 }
 
 function applyWarpFromEditableQuad(): void {
-  if (!hasRawPhoto) return;
-  if (!isEditableQuadConvex(editableQuad)) {
-    showToast('Tứ giác chưa hợp lệ — hãy chỉnh lại 4 góc không tự cắt.');
-    return;
-  }
-  pushPaperSnapshot(capturePaperSnapshot(quadEditorOpen ? quadBackupCtx : paperCtx));
-  const rawImg = rawSourceCtx.getImageData(0, 0, rawSourceCanvas.width, rawSourceCanvas.height);
-  const ordered = orderQuadCorners(editableQuad);
-  editableQuad = ordered;
-
-  const t0 = performance.now();
-  const warped = warpPerspectiveImageData(rawImg, ordered, paperCanvas.width, paperCanvas.height, {
-    autoRotatePortrait: true
-  });
-  const warpMs = Math.round((performance.now() - t0) * 10) / 10;
-
-  putImageDataOnCanvas(paperCtx, warped);
-  closeQuadEditor(false);
-
-  lastQuadDetection = {
-    found: true,
-    corners: ordered,
-    areaRatio: lastQuadDetection?.areaRatio ?? 0.65,
-    confidence: lastQuadDetection?.confidence ?? 0.95,
-    processingMs: warpMs,
-    isPortrait: lastQuadDetection?.isPortrait ?? false
-  };
-  homographyStatusEl.textContent = `Đã nắn phẳng tờ A4 bằng Homography 3×3 (${warpMs} ms).`;
-
-  runScanAndBuildGame('Homography 3×3', true, { saveAsDraft: true });
-  showToast('Đã nắn phẳng tờ giấy A4 và dựng màn chơi!');
+  quadEditorCtrl.applyWarp();
+  quadEditorOpen = quadEditorCtrl.isOpen();
 }
 
 function ingestRawPhoto(
@@ -1083,7 +1035,8 @@ function ingestRawPhoto(
   const rawImg = rawSourceCtx.getImageData(0, 0, rawSourceCanvas.width, rawSourceCanvas.height);
   const det = detectPaperQuad(rawImg);
   lastQuadDetection = det;
-  editableQuad = det.corners;
+  quadEditorCtrl.setLastDetection(det);
+  quadEditorCtrl.setEditableQuad(det.corners);
 
   if (det.found && chkAutoHomography.checked) {
     const warped = warpPerspectiveImageData(
@@ -1102,9 +1055,8 @@ function ingestRawPhoto(
     });
     showToast(`${label} — Đã tự nắn phẳng tờ A4 (${Math.round(det.confidence * 100)}%)!`);
   } else if (det.found && !chkAutoHomography.checked) {
-    quadBackupCtx.drawImage(rawSourceCanvas, 0, 0, quadBackupCanvas.width, quadBackupCanvas.height);
     setPaperDirty(true);
-    openQuadEditor();
+    quadEditorCtrl.openEditor();
     showToast('Đã nhận diện 4 góc A4 — Hãy kiểm tra rồi bấm "Nắn phẳng".');
   } else {
     paperCtx.drawImage(rawSourceCanvas, 0, 0, paperCanvas.width, paperCanvas.height);
@@ -1177,7 +1129,9 @@ const liveArController = new LiveArController({
     }
 
     if (isCameraLive) {
-      if (cameraVideo.videoWidth === 0 || cameraVideo.videoHeight === 0) return;
+      if (liveArCameraInFlight || cameraVideo.videoWidth === 0 || cameraVideo.videoHeight === 0) {
+        return;
+      }
       drawVideoCoverToContext(
         cameraVideo,
         cameraScratchCtx,
@@ -1206,26 +1160,6 @@ const liveArController = new LiveArController({
         return;
       }
 
-      let workingImg: { data: Uint8ClampedArray; width: number; height: number } = rawFrame;
-      if (chkAutoHomography.checked) {
-        const det = detectPaperQuad(rawFrame);
-        if (det.found) {
-          liveCameraQuad = smoothQuadCorners(liveCameraQuad, det.corners, 0.35);
-          lastQuadDetection = det;
-          renderLiveCameraQuad(liveCameraQuad);
-        }
-        if (liveCameraQuad) {
-          workingImg = warpPerspectiveImageData(
-            rawFrame,
-            liveCameraQuad,
-            paperCanvas.width,
-            paperCanvas.height,
-            { preserveCornerOrder: true, autoRotatePortrait: true }
-          );
-        }
-      }
-
-      putImageDataOnCanvas(paperCtx, workingImg);
       const dispatchEpoch = ++scanEpoch;
       const scanOpts = {
         inkDeltaThreshold: Number(inputThreshold.value),
@@ -1234,31 +1168,65 @@ const liveArController = new LiveArController({
         includeDebugGrid: xrayEnabled,
         calibration: activeCalibration
       };
-      void cvWorkerClient.scan(workingImg, scanOpts, 'live-ar').then((scan) => {
-        if (
-          !scan ||
-          dispatchEpoch !== scanEpoch ||
-          !liveArController.isRunning() ||
-          activeMode !== 'camera' ||
-          quadEditorOpen
-        ) {
-          return;
+      const isLiveValid = () =>
+        dispatchEpoch === scanEpoch &&
+        liveArController.isRunning() &&
+        activeMode === 'camera' &&
+        mediaStream !== null &&
+        !quadEditorOpen;
+
+      liveArCameraInFlight = true;
+      void (async () => {
+        try {
+          let workingImg: { data: Uint8ClampedArray; width: number; height: number } = rawFrame;
+          if (chkAutoHomography.checked) {
+            const det = await cvWorkerClient.detectQuad(rawFrame, 'live-ar-quad');
+            if (!isLiveValid()) return;
+            if (det && det.found) {
+              liveCameraQuad = smoothQuadCorners(liveCameraQuad, det.corners, 0.35);
+              lastQuadDetection = det;
+              quadEditorCtrl.setLastDetection(det);
+              renderLiveCameraQuad(liveCameraQuad);
+            }
+            if (liveCameraQuad) {
+              const warped = await cvWorkerClient.warp(
+                rawFrame,
+                liveCameraQuad,
+                paperCanvas.width,
+                paperCanvas.height,
+                'live-ar-warp'
+              );
+              if (!isLiveValid() || !warped) return;
+              workingImg = warped;
+            }
+          }
+
+          const scan = await cvWorkerClient.scan(workingImg, scanOpts, 'live-ar');
+          if (!scan || !isLiveValid()) return;
+
+          putImageDataOnCanvas(paperCtx, workingImg);
+          setPaperDirty(false);
+          lastScanResult = scan;
+
+          const encoded = encodeLevelToToken(scan, { maxCharBudget: 1520 });
+          lastShareKbText = `${(encoded.charLength / 1024).toFixed(2)} KB`;
+          activeLevelKey = null;
+          currentLevelId = hashLevelKey(encoded.token);
+          syncBestRecordUi();
+
+          const info = physicsWorld.updateStaticFromScan(scan, paperCanvas);
+          const stats = liveArController.getStats();
+          liveArTextEl.textContent = `LIVE-AR #${stats.updateCount} • ${info.segmentCount} cạnh (${scan.stats.processingMs} ms)${info.nudgedPlayer ? ' • Đã nâng cầu' : ''}`;
+          updateCvStats(scan, 'Live-AR Camera', true);
+          if (xrayEnabled) syncXrayUi();
+        } catch {
+          if (liveArController.isRunning()) {
+            liveArTextEl.textContent = 'LIVE-AR • Lỗi quét, đang thử lại...';
+          }
+        } finally {
+          liveArCameraInFlight = false;
         }
-        setPaperDirty(false);
-        lastScanResult = scan;
-
-        const encoded = encodeLevelToToken(scan, { maxCharBudget: 1520 });
-        lastShareKbText = `${(encoded.charLength / 1024).toFixed(2)} KB`;
-        activeLevelKey = null;
-        currentLevelId = hashLevelKey(encoded.token);
-        syncBestRecordUi();
-
-        const info = physicsWorld.updateStaticFromScan(scan, paperCanvas);
-        const stats = liveArController.getStats();
-        liveArTextEl.textContent = `LIVE-AR #${stats.updateCount} • ${info.segmentCount} cạnh (${scan.stats.processingMs} ms)${info.nudgedPlayer ? ' • Đã nâng cầu' : ''}`;
-        updateCvStats(scan, 'Live-AR Camera', true);
-        if (xrayEnabled) syncXrayUi();
-      });
+      })();
       return;
     }
 
@@ -2080,133 +2048,16 @@ btnTouchPad.addEventListener('click', (e) => {
 window.addEventListener('blur', () => {
   cancelActiveStroke();
   releaseAllPadButtons();
-  draggingCornerIdx = null;
-  hideQuadLoupe();
+  quadEditorCtrl.clearDrag();
 });
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     cancelActiveStroke();
     releaseAllPadButtons();
-    draggingCornerIdx = null;
-    hideQuadLoupe();
+    quadEditorCtrl.clearDrag();
   }
 });
-
-// --- Kéo & tinh chỉnh 4 góc Homography + Kính lúp 2.5× ---
-let draggingCornerIdx: number | null = null;
-
-quadHandleEls.forEach((handle, idx) => {
-  handle.addEventListener('pointerdown', (e) => {
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
-    e.preventDefault();
-    draggingCornerIdx = idx;
-    handle.setPointerCapture(e.pointerId);
-    renderQuadLoupe(editableQuad[idx].x, editableQuad[idx].y);
-  });
-
-  handle.addEventListener('pointermove', (e) => {
-    if (draggingCornerIdx !== idx) return;
-    const rect = paperCanvas.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const x = Math.max(
-      0,
-      Math.min(paperCanvas.width - 1, ((e.clientX - rect.left) / rect.width) * paperCanvas.width)
-    );
-    const y = Math.max(
-      0,
-      Math.min(paperCanvas.height - 1, ((e.clientY - rect.top) / rect.height) * paperCanvas.height)
-    );
-    editableQuad[idx] = { x, y };
-    renderQuadEditorOverlay();
-    renderQuadLoupe(x, y);
-  });
-
-  const endCornerDrag = () => {
-    if (draggingCornerIdx !== idx) return;
-    draggingCornerIdx = null;
-    hideQuadLoupe();
-  };
-  handle.addEventListener('pointerup', endCornerDrag);
-  handle.addEventListener('pointercancel', endCornerDrag);
-  handle.addEventListener('lostpointercapture', endCornerDrag);
-
-  handle.addEventListener('keydown', (e) => {
-    const step = e.shiftKey ? 2 : 8;
-    let dx = 0;
-    let dy = 0;
-    if (e.key === 'ArrowLeft') dx = -step;
-    else if (e.key === 'ArrowRight') dx = step;
-    else if (e.key === 'ArrowUp') dy = -step;
-    else if (e.key === 'ArrowDown') dy = step;
-    else if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      applyWarpFromEditableQuad();
-      return;
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      closeQuadEditor(true);
-      btnToggleQuad.focus();
-      return;
-    } else {
-      return;
-    }
-
-    e.preventDefault();
-    editableQuad[idx] = {
-      x: Math.max(0, Math.min(paperCanvas.width - 1, editableQuad[idx].x + dx)),
-      y: Math.max(0, Math.min(paperCanvas.height - 1, editableQuad[idx].y + dy))
-    };
-    renderQuadEditorOverlay();
-    renderQuadLoupe(editableQuad[idx].x, editableQuad[idx].y);
-  });
-
-  handle.addEventListener('blur', () => hideQuadLoupe());
-});
-
-btnToggleQuad.addEventListener('click', () => {
-  if (!hasRawPhoto) return;
-  if (quadEditorOpen) {
-    closeQuadEditor(true);
-  } else {
-    openQuadEditor();
-  }
-});
-
-btnCancelQuad.addEventListener('click', () => {
-  closeQuadEditor(true);
-  homographyStatusEl.textContent = 'Đã hủy chỉnh 4 góc A4.';
-  btnToggleQuad.focus();
-});
-
-btnResetQuad.addEventListener('click', () => {
-  const padX = Math.round(paperCanvas.width * 0.08);
-  const padY = Math.round(paperCanvas.height * 0.08);
-  editableQuad = [
-    { x: padX, y: padY },
-    { x: paperCanvas.width - padX, y: padY },
-    { x: paperCanvas.width - padX, y: paperCanvas.height - padY },
-    { x: padX, y: paperCanvas.height - padY }
-  ];
-  renderQuadEditorOverlay();
-  homographyStatusEl.textContent = 'Đã đặt lại 4 góc về khung chữ nhật chuẩn.';
-});
-
-btnAutoQuad.addEventListener('click', () => {
-  if (!hasRawPhoto) return;
-  const rawImg = rawSourceCtx.getImageData(0, 0, rawSourceCanvas.width, rawSourceCanvas.height);
-  const det = detectPaperQuad(rawImg);
-  lastQuadDetection = det;
-  editableQuad = det.corners;
-  renderQuadEditorOverlay();
-  showToast(
-    det.found
-      ? `Đã tự tìm lại 4 góc A4 (độ tin cậy ${Math.round(det.confidence * 100)}%).`
-      : 'Không thấy rõ viền bàn tối — Đã đặt 4 góc về toàn khung.'
-  );
-});
-
-btnApplyWarp.addEventListener('click', () => applyWarpFromEditableQuad());
 
 // --- Quản lý vòng đời Camera ---
 function stopCamera(): void {
@@ -2593,10 +2444,16 @@ btnCopyGhostShare.addEventListener('click', async () => {
   );
 });
 
-btnImportGhost.addEventListener('click', () => {
-  const raw = window.prompt('Dán mã Ghost đối thủ (bắt đầu bằng G1_...):');
-  if (!raw) return;
-  const ok = campaignCtrl.loadChallengeToken(raw.trim(), 'VS');
+function applyInlineGhostImport(): void {
+  const rawInput = inputGhostToken.value.trim();
+  if (!rawInput) {
+    showToast('Hãy dán mã Ghost (G1_...) hoặc link có tham số &ghost=.');
+    return;
+  }
+  const urlMatch = rawInput.match(/[?&#]ghost=(G1_[A-Za-z0-9_-]+)/);
+  const directMatch = rawInput.match(/^(G1_[A-Za-z0-9_-]+)$/);
+  const token = urlMatch ? urlMatch[1] : directMatch ? directMatch[1] : rawInput;
+  const ok = campaignCtrl.loadChallengeToken(token, 'VS');
   if (!ok) {
     showToast('Mã Ghost không hợp lệ hoặc bị hỏng.');
     return;
@@ -2610,7 +2467,38 @@ btnImportGhost.addEventListener('click', () => {
   physicsWorld.setGhostEnabled(true);
   btnGhostToggle.classList.add('active');
   btnGhostToggle.setAttribute('aria-pressed', 'true');
+  inputGhostToken.value = '';
+  ghostImportRowEl.classList.add('hidden');
+  syncChallengeGhostUi();
   showToast(`Đã nạp Ghost đối thủ (${formatBestSec(ch.timeSec, 2)}) — Nhấn R để đua ngay!`);
+}
+
+btnImportGhost.addEventListener('click', () => {
+  const willShow = ghostImportRowEl.classList.contains('hidden');
+  ghostImportRowEl.classList.toggle('hidden', !willShow);
+  syncChallengeGhostUi();
+  if (willShow) inputGhostToken.focus();
+});
+
+btnApplyGhost.addEventListener('click', () => applyInlineGhostImport());
+inputGhostToken.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    applyInlineGhostImport();
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    e.stopPropagation();
+    ghostImportRowEl.classList.add('hidden');
+    btnImportGhost.focus();
+  }
+});
+btnClearGhost.addEventListener('click', () => {
+  clearChallengeGhost();
+  showToast('Đã xóa Ghost đối thủ khỏi sân chơi.');
+});
+btnCloseGhostImport.addEventListener('click', () => {
+  ghostImportRowEl.classList.add('hidden');
+  btnImportGhost.focus();
 });
 
 btnVictoryShare.addEventListener('click', (e) => {
@@ -2646,10 +2534,10 @@ function tryLoadLevelFromLocation(isInitialBoot: boolean): boolean {
       timeSec: ch.timeSec,
       frames: ch.frames
     });
+    syncChallengeGhostUi();
     showToast(`Đã mở màn chia sẻ kèm Ghost Challenge (${formatBestSec(ch.timeSec, 2)})!`);
   } else {
-    campaignCtrl.clearChallenge();
-    physicsWorld.setChallengeGhost(null);
+    clearChallengeGhost();
     showToast('Đã mở màn chơi chia sẻ thành công!');
   }
 
@@ -2995,5 +2883,12 @@ if (!tryLoadLevelFromLocation(true)) {
   runScanAndBuildGame(undefined, false, {
     customLevelKey: SAMPLE_SHEETS[0].id,
     saveAsDraft: false
+  });
+}
+
+// Đăng ký PWA Service Worker chạy 100% offline trên production build (subpath-safe `./sw.js`)
+if ('serviceWorker' in navigator && import.meta.env.PROD) {
+  window.addEventListener('load', () => {
+    void navigator.serviceWorker.register('./sw.js').catch(() => {});
   });
 }

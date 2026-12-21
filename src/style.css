@@ -190,6 +190,19 @@ body {
   gap: 7px;
 }
 
+.ghost-import-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--border);
+}
+
+.ghost-import-row .share-url-input {
+  flex: 1 1 200px;
+}
+
 .share-badge {
   font-family: 'JetBrains Mono', monospace;
   font-size: 0.74rem;
@@ -1550,15 +1563,22 @@ body.theater-active {
     width: min(100%, calc((100vh - 200px) * 1.5));
   }
 
-  /* Giữ trọn cả 9 nút màu trong Hàng 1 không bị tràn ngang trên màn hình 360px */
+  /* Bố cục 2 hàng 5+4 cân đối, nút màu lớn 40×40px dễ chạm trên màn hình 360px */
   .mobile-quick-row {
-    gap: 3px;
-    padding: 3px 2px;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px;
+    padding: 4px 2px;
+  }
+
+  .mobile-quick-row:first-child {
+    max-width: 236px;
+    margin-inline: auto;
   }
 
   .mobile-quick-row .quick-swatch-btn {
-    width: 30px;
-    height: 30px;
+    width: 40px;
+    height: 40px;
   }
 
   .mobile-quick-row .tool-chip {

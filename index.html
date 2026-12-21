@@ -3,7 +3,21 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>InkAlive v6 — Paper-to-Physics Vision Game Studio | DevOrbit</title>
+    <meta name="description" content="Biến bản vẽ giấy A4 thành màn chơi vật lý 2D ngay trên trình duyệt — 9 màu mực CV, Web Worker Live-AR, Cổng Hồng, Cửa Xoay, Chiến dịch 12 màn &amp; QR Offline." />
+    <meta name="theme-color" content="#090d16" />
+    <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+    <link rel="apple-touch-icon" href="./icon-192.png" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="InkAlive v6 — Paper-to-Physics Vision Game Studio" />
+    <meta property="og:description" content="Vẽ trên giấy A4 hoặc màn hình → chơi ngay vật lý 2D 120Hz với 9 màu mực, Xe ghép, Bập bênh, Cửa xoay, Cổng dịch chuyển &amp; QR Offline." />
+    <meta property="og:url" content="https://thanhlampro1012.github.io/InkAlive/" />
+    <meta property="og:image" content="https://thanhlampro1012.github.io/InkAlive/og-card.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="InkAlive v6 — Paper-to-Physics Vision Game Studio" />
+    <meta name="twitter:description" content="Biến bản vẽ giấy A4 thành game vật lý 2D 100% offline trên trình duyệt." />
+    <meta name="twitter:image" content="https://thanhlampro1012.github.io/InkAlive/og-card.png" />
+    <title>InkAlive v6 — Paper-to-Physics Vision Game Studio</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -131,6 +145,18 @@
               <button id="btn-close-share" class="mini-btn" type="button" aria-label="Đóng thanh chia sẻ">
                 Đóng
               </button>
+            </div>
+            <div id="ghost-import-row" class="ghost-import-row hidden" role="group" aria-label="Nhập mã Ghost đối thủ">
+              <input
+                id="input-ghost-token"
+                class="share-url-input"
+                type="text"
+                placeholder="Dán mã Ghost (G1_...) hoặc link chia sẻ có &amp;ghost=..."
+                aria-label="Mã Ghost đối thủ"
+              />
+              <button id="btn-apply-ghost" class="mini-btn accent" type="button">Nạp VS</button>
+              <button id="btn-clear-ghost" class="mini-btn hidden" type="button">Xóa VS</button>
+              <button id="btn-close-ghost-import" class="mini-btn" type="button">Đóng</button>
             </div>
           </div>
         </div>
