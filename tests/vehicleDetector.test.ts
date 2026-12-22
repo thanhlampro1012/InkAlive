@@ -294,4 +294,19 @@ describe('Chế độ Draw & Weld (Ghép xe 2 bánh màu tím + khung nối mự
     expect(resTwo.vehicle).toBeNull();
     expect(resTwo.seesaws?.length).toBe(2);
   });
+
+  it('chấm tím vẽ tay hơi bầu dục và nghiêng vẫn được nhận là trục xoay', () => {
+    const img = createWhitePaper(900, 600);
+    drawRect(img, 732, 262, 15, 105, [20, 20, 24]);
+    const [cos, sin] = [Math.cos(-0.8), Math.sin(-0.8)];
+    for (let y = 230; y < 295; y++) {
+      for (let x = 705; x < 775; x++) {
+        const u = ((x - 740) * cos + (y - 262) * sin) / 19;
+        const v = ((y - 262) * cos - (x - 740) * sin) / 14;
+        if (u * u + v * v <= 1) img.data.set([147, 51, 234, 255], (y * 900 + x) * 4);
+      }
+    }
+    const res = scanPaperImage(img, { enableVehicleDetection: true });
+    expect(res.seesaws?.map((s) => s.kind)).toEqual(['hinge']);
+  });
 });

@@ -96,10 +96,10 @@ export class QuadEditorController {
     this.d.btnApplyWarp.disabled = !valid;
     if (!valid) {
       this.d.homographyStatusEl.textContent =
-        'Tứ giác bị lõm/tự cắt — Hãy kéo lại góc hoặc nhấn "Đặt lại"!';
+        'Bốn góc đang bắt chéo nhau. Kéo lại, hoặc bấm Đặt lại.';
     } else if (this.open) {
       this.d.homographyStatusEl.textContent =
-        'Kéo 4 góc (có kính lúp 2.5×) hoặc dùng phím mũi tên, Esc để hủy, rồi nhấn "Nắn phẳng".';
+        'Kéo 4 chấm đỏ về đúng 4 góc tờ giấy, rồi bấm Nắn phẳng.';
     }
 
     this.d.quadHandleEls.forEach((handle, idx) => {
@@ -149,7 +149,7 @@ export class QuadEditorController {
     this.syncButtons();
     this.d.onAfterToggleRenderOverlay();
     this.d.homographyStatusEl.textContent =
-      'Kéo 4 góc (có kính lúp 2.5×) hoặc dùng phím mũi tên, Esc để hủy, rồi nhấn "Nắn phẳng".';
+      'Kéo 4 chấm đỏ về đúng 4 góc tờ giấy, rồi bấm Nắn phẳng.';
   }
 
   public closeEditor(restorePreviousCanvas: boolean): void {
@@ -175,7 +175,7 @@ export class QuadEditorController {
   public applyWarp(): void {
     if (!this.d.getHasRawPhoto()) return;
     if (!isQuadConvex(this.editableQuad)) {
-      this.d.onToast('Tứ giác chưa hợp lệ — hãy chỉnh lại 4 góc không tự cắt.');
+      this.d.onToast('Bốn góc đang bắt chéo nhau. Kéo lại một chút nhé.');
       return;
     }
     this.d.onCaptureBackupSnapshot();
@@ -210,7 +210,7 @@ export class QuadEditorController {
       isPortrait: this.lastDetection?.isPortrait ?? false
     };
     this.lastDetection = det;
-    this.d.homographyStatusEl.textContent = `Đã nắn phẳng tờ A4 bằng Homography 3×3 (${warpMs} ms).`;
+    this.d.homographyStatusEl.textContent = 'Tờ giấy đã phẳng.';
     this.d.onWarpApplied(det, warpMs);
   }
 
@@ -302,7 +302,7 @@ export class QuadEditorController {
 
     this.d.btnCancelQuad.addEventListener('click', () => {
       this.closeEditor(true);
-      this.d.homographyStatusEl.textContent = 'Đã hủy chỉnh 4 góc A4.';
+      this.d.homographyStatusEl.textContent = '';
       this.d.btnToggleQuad.focus();
     });
 
@@ -316,7 +316,7 @@ export class QuadEditorController {
         { x: padX, y: this.d.paperCanvas.height - padY }
       ];
       this.renderOverlay();
-      this.d.homographyStatusEl.textContent = 'Đã đặt lại 4 góc về khung chữ nhật chuẩn.';
+      this.d.homographyStatusEl.textContent = 'Đã đưa 4 chấm về vị trí ban đầu.';
     });
 
     this.d.btnAutoQuad.addEventListener('click', () => {
@@ -333,8 +333,8 @@ export class QuadEditorController {
       this.renderOverlay();
       this.d.onToast(
         det.found
-          ? `Đã tự tìm lại 4 góc A4 (độ tin cậy ${Math.round(det.confidence * 100)}%).`
-          : 'Không thấy rõ viền bàn tối — Đã đặt 4 góc về toàn khung.'
+          ? 'Đã tìm thấy 4 góc tờ giấy.'
+          : 'Không thấy mép giấy. Bạn kéo 4 chấm giúp mình nhé.'
       );
     });
 

@@ -45,6 +45,11 @@ export interface InkSegment {
   x2: number;
   y2: number;
   thickness: number;
+  /**
+   * Bề dày mực phía sau cạnh này (px). Có số này thì vật va chạm lùi vào trong nét,
+   * để Mực chạm đúng mép mực thay vì lơ lửng cách nó nửa bề dày.
+   */
+  depth?: number;
 }
 
 export interface InkZone {
@@ -340,6 +345,62 @@ export function simplifyClosedLoop(loop: Point2D[], epsilon: number): Point2D[] 
   const s1 = ramerDouglasPeucker(half1, epsilon);
   const s2 = ramerDouglasPeucker(half2, epsilon);
   return [...s1.slice(0, -1), ...s2.slice(0, -1)];
+}
+
+/**
+ * Lưới quét làm nét vẽ hơi nghiêng thành bậc thang cao đúng một ô, đủ để Mực kẹt lại giữa đường.
+ * Trung bình mỗi điểm với hai điểm kề vài lượt thì bậc thang thành dốc thoải.
+ * Vòng ngắn (chấm, nét cụt) giữ nguyên vì làm mượt sẽ khiến chúng teo lại.
+ */
+export function smoothClosedLoop(loop: Point2D[], rounds = 10): Point2D[] {
+  const n = loop.length;
+  if (n < 28) return loop;
+
+  let from = loop.map((p) => ({ x: p.x, y: p.y }));
+  let to = loop.map((p) => ({ x: p.x, y: p.y }));
+  for (let r = 0; r < rounds; r++) {
+    for (let i = 0; i < n; i++) {
+      const a = from[(i + n - 1) % n];
+      const b = from[i];
+      const c = from[(i + 1) % n];
+      to[i].x = (a.x + 2 * b.x + c.x) / 4;
+      to[i].y = (a.y + 2 * b.y + c.y) / 4;
+    }
+    [from, to] = [to, from];
+  }
+  return from;
+}
+
+/** Đi từ giữa cạnh vào trong nét xem mực còn dày bao nhiêu. Vòng viền luôn chạy với mực nằm bên phải. */
+function inkDepthBehind(
+  a: Point2D,
+  b: Point2D,
+  mask: Uint8Array,
+  gw: number,
+  gh: number,
+  scaleX: number,
+  scaleY: number,
+  reach = 16
+): number {
+  const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+  const nx = -(b.y - a.y) / len;
+  const ny = (b.x - a.x) / len;
+  let least = reach;
+  for (const t of [0.25, 0.5, 0.75]) {
+    const px = a.x + (b.x - a.x) * t;
+    const py = a.y + (b.y - a.y) * t;
+    let deep = 0;
+    // Bỏ qua khúc đầu vì làm mượt có thể đẩy cạnh ra ngoài mực một chút
+    for (let d = 2; d <= reach; d += 1) {
+      const gx = Math.floor((px + nx * d) / scaleX);
+      const gy = Math.floor((py + ny * d) / scaleY);
+      const inside = gx >= 0 && gy >= 0 && gx < gw && gy < gh && mask[gy * gw + gx] === 1;
+      if (inside) deep = d;
+      else if (d > 4) break;
+    }
+    least = Math.min(least, deep);
+  }
+  return least;
 }
 
 /**
@@ -1135,7 +1196,7 @@ export function scanPaperImage(
     const loops = extractMarchingSquaresLoops(mask, gw, gh, scaleX, scaleY);
     for (const loop of loops) {
       contourLoops++;
-      const simplified = simplifyClosedLoop(loop, opts.rdpEpsilon);
+      const simplified = simplifyClosedLoop(smoothClosedLoop(loop), opts.rdpEpsilon);
       if (simplified.length < 2) continue;
 
       // Gộp các đỉnh quá sát (< 5px) để loại vi-cạnh mà vẫn giữ chu trình khép kín liên tục 100%
@@ -1210,7 +1271,8 @@ export function scanPaperImage(
           y1: a.y,
           x2: b.x,
           y2: b.y,
-          thickness: opts.minColliderThickness
+          thickness: opts.minColliderThickness,
+          depth: inkDepthBehind(a, b, mask, gw, gh, scaleX, scaleY)
         });
       }
     }

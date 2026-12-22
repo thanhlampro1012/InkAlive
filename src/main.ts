@@ -22,11 +22,14 @@ import {
   drawVideoCoverToContext
 } from './app/cameraController';
 import { CampaignController } from './app/campaignController';
+import { CLIP_MAX_MS, clipFileName, ClipRecorder } from './app/clipRecorder';
+import { gradeRun } from './app/gradeSheet';
 import { renderSampleSheetsList, renderVaultItemsList } from './app/libraryController';
 import { QuadEditorController } from './app/quadEditorController';
 import {
   clearCalibrationProfile,
   exportVaultPackJson,
+  getBestScore,
   getLevelRecord,
   hashLevelKey,
   importVaultPackJson,
@@ -35,17 +38,15 @@ import {
   loadDraftToken,
   MAX_VAULT_ITEMS,
   recordLevelCompletion,
+  saveBestScore,
   saveCalibrationProfile,
   saveDraftToken,
   saveVaultLevel
 } from './game/vaultStore';
-import { extractGhostTokenFromLocation } from './share/ghostCodec';
-import {
-  decodeLevelFromToken,
-  encodeLevelToToken,
-  extractLevelTokenFromLocation,
-  renderLevelPreviewToPaper
-} from './share/levelCodec';
+import { decodeLevelFromToken, encodeLevelToToken } from './share/levelCodec';
+import { buildDrawingLink, cleanName, readDrawingLink, withoutDrawing } from './share/drawingLink';
+import { decodePicture, encodePicture, paintToken } from './share/pictureCodec';
+import { splitInk } from './game/inkScene';
 import {
   renderLevelShareCard,
   renderPrintableA4Template,
@@ -59,7 +60,6 @@ import {
   detectPaperQuad,
   smoothQuadCorners,
   warpPerspectiveImageData,
-  type PaperQuadDetection,
   type QuadCorners
 } from './vision/homography';
 import {
@@ -68,7 +68,7 @@ import {
   type InkScanResult
 } from './vision/inkPipeline';
 import { LiveArController } from './vision/liveArController';
-import { SAMPLE_SHEETS } from './vision/sampleSheets';
+import { fillPaperBase, drawSampleByHand, SAMPLE_SHEETS } from './vision/sampleSheets';
 import { renderXrayOverlay } from './vision/xrayRenderer';
 
 interface PaperSnapshot {
@@ -77,9 +77,6 @@ interface PaperSnapshot {
   rawSourceId: number;
 }
 
-// Gắn SVG icon sạch
-const brandIconEl = document.getElementById('brand-icon');
-if (brandIconEl) brandIconEl.innerHTML = ICONS.ink;
 document.querySelectorAll<HTMLElement>('[data-icon]').forEach((el) => {
   const key = el.dataset.icon as IconName;
   if (key && ICONS[key]) el.innerHTML = ICONS[key];
@@ -92,7 +89,6 @@ const xrayCanvas = document.getElementById('xray-canvas') as HTMLCanvasElement;
 const xrayCtx = xrayCanvas.getContext('2d')!;
 const previewCanvas = document.getElementById('paper-preview-canvas') as HTMLCanvasElement;
 const previewCtx = previewCanvas.getContext('2d')!;
-const gamePanelEl = document.getElementById('game-panel') as HTMLElement;
 const gameCanvas = document.getElementById('game-canvas') as HTMLCanvasElement;
 const gameWrapEl = document.getElementById('game-wrap') as HTMLElement;
 const cameraVideo = document.getElementById('camera-video') as HTMLVideoElement;
@@ -113,7 +109,6 @@ const quadHandleEls = Array.from(
 const homographyStatusEl = document.getElementById('homography-status') as HTMLElement;
 
 const brushPaletteEl = document.getElementById('brush-palette') as HTMLElement;
-const mobileQuickBarEl = document.getElementById('mobile-quick-bar') as HTMLElement;
 const sampleListEl = document.getElementById('sample-list') as HTMLElement;
 const vaultPanelEl = document.getElementById('vault-panel') as HTMLElement;
 const vaultListEl = document.getElementById('vault-list') as HTMLElement;
@@ -127,13 +122,19 @@ const btnRestoreDraft = document.getElementById('btn-restore-draft') as HTMLButt
 const btnTabSamples = document.getElementById('btn-tab-samples') as HTMLButtonElement;
 const btnTabVault = document.getElementById('btn-tab-vault') as HTMLButtonElement;
 
-const cvStatsEl = document.getElementById('cv-stats') as HTMLElement;
 const cvSummaryInline = document.getElementById('cv-summary-inline') as HTMLElement;
 const gameBannerEl = document.getElementById('game-banner') as HTMLElement;
 const toastEl = document.getElementById('toast') as HTMLElement;
 const toastTextEl = document.getElementById('toast-text') as HTMLElement;
 const toastActionBtn = document.getElementById('toast-action') as HTMLButtonElement;
-const inputPanelTitle = document.getElementById('input-panel-title') as HTMLElement;
+const levelTitleEl = document.getElementById('level-title') as HTMLElement;
+const sheetEl = document.getElementById('sheet') as HTMLElement;
+const notebookEl = document.getElementById('notebook') as HTMLElement;
+const btnOpenBook = document.getElementById('btn-open-book') as HTMLButtonElement;
+const btnEdit = document.getElementById('btn-edit') as HTMLButtonElement;
+const btnRecord = document.getElementById('btn-record') as HTMLButtonElement;
+const recordingPillEl = document.getElementById('recording-pill') as HTMLElement;
+const btnLiveCamera = document.getElementById('btn-live-camera') as HTMLButtonElement;
 const entityBadgeEl = document.getElementById('entity-badge') as HTMLElement;
 const bestRecordBadge = document.getElementById('best-record-badge') as HTMLElement;
 const entityHintEl = document.getElementById('entity-hint') as HTMLElement;
@@ -141,17 +142,20 @@ const keyHintsEl = document.getElementById('key-hints') as HTMLElement;
 
 const liveArPillEl = document.getElementById('live-ar-pill') as HTMLElement;
 const liveArTextEl = document.getElementById('live-ar-text') as HTMLElement;
-const labelLiveArBtn = document.getElementById('label-live-ar-btn') as HTMLElement;
 const dirtyDotEl = document.getElementById('dirty-dot') as HTMLElement;
 
 const shareBarEl = document.getElementById('share-bar') as HTMLElement;
 const shareMetaEl = document.getElementById('share-meta') as HTMLElement;
 const inputShareUrl = document.getElementById('input-share-url') as HTMLInputElement;
+const inputShareName = document.getElementById('input-share-name') as HTMLInputElement;
+const shareNameRowEl = document.getElementById('share-name-row') as HTMLElement;
+let shareDrawing: { page?: string; token?: string } = {};
 const qrCanvas = document.getElementById('qr-canvas') as HTMLCanvasElement;
 const qrCtx = qrCanvas.getContext('2d')!;
 const qrStatusEl = document.getElementById('qr-status') as HTMLElement;
 const btnShareLevel = document.getElementById('btn-share-level') as HTMLButtonElement;
 const btnCopyShare = document.getElementById('btn-copy-share') as HTMLButtonElement;
+const btnSendShare = document.getElementById('btn-send-share') as HTMLButtonElement;
 const btnDownloadCard = document.getElementById('btn-download-card') as HTMLButtonElement;
 const btnSaveFromShare = document.getElementById('btn-save-from-share') as HTMLButtonElement;
 const btnCopyGhostShare = document.getElementById('btn-copy-ghost-share') as HTMLButtonElement;
@@ -169,6 +173,8 @@ const btnGhostToggle = document.getElementById('btn-ghost-toggle') as HTMLButton
 
 const victoryCardEl = document.getElementById('victory-card') as HTMLElement;
 const victoryStarsEl = document.getElementById('victory-stars') as HTMLElement;
+const victoryScoreEl = document.getElementById('victory-score') as HTMLElement;
+const victoryCommentEl = document.getElementById('victory-comment') as HTMLElement;
 const victoryTitleEl = document.getElementById('victory-title') as HTMLElement;
 const victoryStatsEl = document.getElementById('victory-stats') as HTMLElement;
 const btnVictoryReplay = document.getElementById('btn-victory-replay') as HTMLButtonElement;
@@ -214,7 +220,7 @@ const btnTouchPad = document.getElementById('btn-touch-pad') as HTMLButtonElemen
 const touchGamepadEl = document.getElementById('touch-gamepad') as HTMLElement;
 const padNitroBtn = document.getElementById('pad-nitro') as HTMLButtonElement;
 const padButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.pad-btn'));
-const toolChipButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.tool-chip'));
+const toolChipButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.tool-chip[data-tool]'));
 
 const btnRespawn = document.getElementById('btn-respawn') as HTMLButtonElement;
 const btnTiltSensor = document.getElementById('btn-tilt-sensor') as HTMLButtonElement;
@@ -245,12 +251,13 @@ quadBackupCanvas.width = paperCanvas.width;
 quadBackupCanvas.height = paperCanvas.height;
 const quadBackupCtx = quadBackupCanvas.getContext('2d')!;
 
+// Nét vừa vẽ thêm trong lúc chạy, hiện ngay trên sân trong khi chờ máy đọc lại tờ giấy
+const liveInkCanvas = document.createElement('canvas');
+liveInkCanvas.width = paperCanvas.width;
+liveInkCanvas.height = paperCanvas.height;
+const liveInkCtx = liveInkCanvas.getContext('2d')!;
+
 const paletteButtons = new Map<string, HTMLButtonElement>();
-const quickSwatchButtons = new Map<string, HTMLButtonElement>();
-const quickToolButtons = new Map<DrawTool, HTMLButtonElement>();
-let quickUndoBtn: HTMLButtonElement | null = null;
-let quickRedoBtn: HTMLButtonElement | null = null;
-let quickEraserBtn: HTMLButtonElement | null = null;
 
 const soundEngine = new InkSoundEngine();
 const paperHistory = new HistoryStack<PaperSnapshot>(20);
@@ -274,7 +281,6 @@ let xrayEnabled = false;
 let gridSnapEnabled = false;
 let theaterModeActive = false;
 let hoverPaperPt: { x: number; y: number } | null = null;
-let stampPlaceCount = 0;
 
 let activeCalibration: ColorCalibrationProfile | null = loadCalibrationProfile();
 let xrayCalibMode = false;
@@ -297,28 +303,86 @@ let hasRawPhoto = false;
 let currentRawSourceId = 0;
 let liveArCameraInFlight = false;
 let quadEditorOpen = false;
-let lastQuadDetection: PaperQuadDetection | null = null;
 let lastScanResult: InkScanResult | null = null;
-let lastShareKbText = '0.00 KB';
 let lastShareUrl = '';
 let scanEpoch = 0;
 let currentSampleIndex = 0;
 let activeLevelKey: string | null = SAMPLE_SHEETS[0].id;
 let currentLevelId = hashLevelKey(SAMPLE_SHEETS[0].id);
 let currentLevelTitle = SAMPLE_SHEETS[0].name;
-let virtualLiveArCount = 0;
-
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
+const MY_DRAWING = 'Bản vẽ của tôi';
+const GIFT_DRAWING = 'Có người gửi bạn';
+let stage: 'draw' | 'play' = 'draw';
+let liveStrokeSeq = 0;
+let liveScanInFlight = false;
+let liveCameraNeedsSpawn = false;
 
 function formatBestSec(sec: number | null, digits = 1): string {
-  return sec === null ? '—' : `${sec.toFixed(digits)}s`;
+  return sec === null ? 'chưa có' : `${sec.toFixed(digits).replace('.', ',')} giây`;
+}
+
+function setLevelTitle(title: string): void {
+  currentLevelTitle = title;
+  levelTitleEl.textContent = title;
+  queueMicrotask(syncCurrentPage);
+}
+
+/** Viền đỏ quanh trang đang mở trong quyển vở. */
+function syncCurrentPage(): void {
+  document.querySelectorAll<HTMLElement>('.page-item[data-key]').forEach((el) => {
+    if (el.dataset.key === activeLevelKey) el.setAttribute('aria-current', 'true');
+    else el.removeAttribute('aria-current');
+  });
+}
+
+// --- Hai trạng thái của tờ giấy: đang vẽ và đang sống ---
+function setStage(next: 'draw' | 'play'): void {
+  if (next === 'draw') {
+    if (liveArController.isRunning()) setLiveArEnabled(false);
+    if (theaterModeActive) setTheaterMode(false);
+    hideVictoryCard();
+    releaseAllPadButtons();
+    clipRecorder.stop();
+  }
+  stage = next;
+  document.body.dataset.stage = next;
+  physicsWorld.setRunning(next === 'play');
+  syncSheetTilt();
+  if (next === 'play') {
+    syncRenderScale();
+    gameCanvas.focus({ preventScroll: true });
+  }
+}
+
+/** Đánh thức bản vẽ vừa đọc xong. Tờ giấy trắng thì chưa có gì để sống dậy. */
+function wakeDrawing(): boolean {
+  if (!lastScanResult || lastScanResult.segments.length === 0) {
+    setStage('draw');
+    showToast('Tờ giấy còn trắng. Vẽ cho Mực một đường để đứng đã nhé.');
+    return false;
+  }
+  setStage('play');
+  if (homographyStatusEl.textContent?.includes('Cho chạy')) homographyStatusEl.textContent = '';
+  physicsWorld.respawnPlayer(true);
+  physicsWorld.wake();
+  return true;
+}
+
+function syncSheetTilt(): void {
+  const deg = stage === 'play' ? Number(inputTilt.value) : 0;
+  sheetEl.style.setProperty('--tilt', `${(deg * 0.13).toFixed(2)}deg`);
+}
+
+function syncRenderScale(): void {
+  if (gameCanvas.clientWidth > 0) {
+    physicsWorld.setDisplayWidth(gameCanvas.clientWidth);
+    physicsWorld.setRenderScale((gameCanvas.clientWidth * (window.devicePixelRatio || 1)) / 900);
+  }
+}
+
+function setBookOpen(open: boolean): void {
+  document.body.classList.toggle('book-open', open);
+  btnOpenBook.setAttribute('aria-expanded', String(open));
 }
 
 function showToast(msg: string, action?: { label: string; onClick: () => void; durationMs?: number }): void {
@@ -355,7 +419,6 @@ toastActionBtn.addEventListener('click', () => {
 
 function setTheaterMode(enabled: boolean): void {
   theaterModeActive = enabled;
-  gamePanelEl.classList.toggle('theater-mode', enabled);
   document.body.classList.toggle('theater-active', enabled);
   btnTheaterMode.classList.toggle('active', enabled);
   btnTheaterMode.setAttribute('aria-pressed', String(enabled));
@@ -367,7 +430,7 @@ function showBanner(msg: string, tone: 'win' | 'hazard'): void {
   if (bannerTimer) window.clearTimeout(bannerTimer);
   bannerTimer = window.setTimeout(() => {
     gameBannerEl.classList.add('hidden');
-  }, 2400);
+  }, 1100);
 }
 
 function hideShareBar(): void {
@@ -381,6 +444,10 @@ function getModeRecordKey(baseLevelId: string, mode: 'ball' | 'vehicle'): string
 
 function getRecordForMode(baseLevelId: string, mode: 'ball' | 'vehicle') {
   return getLevelRecord(getModeRecordKey(baseLevelId, mode)) ?? getLevelRecord(baseLevelId);
+}
+
+function getScoreForMode(baseLevelId: string, mode: 'ball' | 'vehicle'): number | null {
+  return getBestScore(getModeRecordKey(baseLevelId, mode));
 }
 
 function isVictoryCardVisible(): boolean {
@@ -399,21 +466,8 @@ function hideVictoryCard(restoreFocus = false): void {
 }
 
 function clearStaleLevelHash(): void {
-  const hasHash =
-    window.location.hash.includes('level=') || window.location.hash.includes('ghost=');
-  const hasQuery =
-    window.location.search.includes('level=') || window.location.search.includes('ghost=');
-  if (hasHash || hasQuery) {
-    try {
-      const u = new URL(window.location.href);
-      u.searchParams.delete('level');
-      u.searchParams.delete('ghost');
-      if (u.hash.includes('level=') || u.hash.includes('ghost=')) u.hash = '';
-      window.history.replaceState(null, '', `${u.pathname}${u.search}${u.hash}`);
-    } catch {
-      window.history.replaceState(null, '', window.location.pathname);
-    }
-  }
+  const clean = withoutDrawing(window.location.href);
+  if (clean !== null) window.history.replaceState(null, '', clean);
 }
 
 function syncChallengeGhostUi(): void {
@@ -461,7 +515,7 @@ function setPaperDirty(dirty: boolean): void {
 function syncSoundUi(): void {
   const muted = soundEngine.isMuted();
   soundIconSlot.innerHTML = muted ? ICONS.volumeOff : ICONS.volumeOn;
-  labelSound.textContent = muted ? 'Tắt tiếng' : 'Âm thanh';
+  labelSound.textContent = muted ? 'Đang tắt tiếng' : 'Âm thanh';
   btnSoundToggle.setAttribute('aria-pressed', String(!muted));
   btnSoundToggle.classList.toggle('is-muted', muted);
 }
@@ -517,18 +571,11 @@ function syncXrayUi(): void {
   }
 }
 
-function syncMobileQuickBarVisibility(): void {
-  const shouldHide = activeMode !== 'draw' || quadEditorOpen;
-  mobileQuickBarEl.classList.toggle('hidden', shouldHide);
-}
-
 function syncHistoryButtons(): void {
   const canUndo = paperHistory.canUndo();
   const canRedo = paperHistory.canRedo();
   btnUndo.disabled = !canUndo;
   btnRedo.disabled = !canRedo;
-  if (quickUndoBtn) quickUndoBtn.disabled = !canUndo;
-  if (quickRedoBtn) quickRedoBtn.disabled = !canRedo;
 }
 
 function capturePaperSnapshot(ctx: CanvasRenderingContext2D = paperCtx): PaperSnapshot {
@@ -557,45 +604,39 @@ function cancelActiveStroke(): void {
 function performUndo(): void {
   cancelActiveStroke();
   if (!paperHistory.canUndo() || quadEditorOpen || mediaStream !== null) return;
+  if (!liveArController.isRunning()) setStage('draw');
   const current = capturePaperSnapshot();
   const prev = paperHistory.undo(current);
   if (!prev) return;
   paperCtx.putImageData(prev.image, 0, 0);
   hasRawPhoto = prev.hasRawPhoto && prev.rawSourceId === currentRawSourceId;
   activeLevelKey = null;
-  currentLevelTitle = 'Bản vẽ tùy chỉnh';
+  setLevelTitle(MY_DRAWING);
   scanEpoch++;
   cancelActiveCampaign();
   syncQuadActionButtons();
   setPaperDirty(true);
   syncHistoryButtons();
-  showToast('Đã hoàn tác nét vẽ.');
+  syncLivePaper();
 }
 
 function performRedo(): void {
   cancelActiveStroke();
   if (!paperHistory.canRedo() || quadEditorOpen || mediaStream !== null) return;
+  if (!liveArController.isRunning()) setStage('draw');
   const current = capturePaperSnapshot();
   const next = paperHistory.redo(current);
   if (!next) return;
   paperCtx.putImageData(next.image, 0, 0);
   hasRawPhoto = next.hasRawPhoto && next.rawSourceId === currentRawSourceId;
   activeLevelKey = null;
-  currentLevelTitle = 'Bản vẽ tùy chỉnh';
+  setLevelTitle(MY_DRAWING);
   scanEpoch++;
   cancelActiveCampaign();
   syncQuadActionButtons();
   setPaperDirty(true);
   syncHistoryButtons();
-  showToast('Đã làm lại nét vẽ.');
-}
-
-function renderStarsHtml(count: number): string {
-  let html = '';
-  for (let i = 1; i <= 3; i++) {
-    html += i <= count ? ICONS.starFilled : ICONS.starEmpty;
-  }
-  return html;
+  syncLivePaper();
 }
 
 function syncBestRecordUi(): void {
@@ -603,7 +644,7 @@ function syncBestRecordUi(): void {
   const rec = getRecordForMode(currentLevelId, activeType);
   if (rec) {
     bestRecordBadge.textContent =
-      rec.bestSec !== null ? `★${rec.stars} • ${formatBestSec(rec.bestSec, 1)}` : `★${rec.stars}`;
+      rec.bestSec !== null ? `nhanh nhất ${formatBestSec(rec.bestSec, 1)}` : 'đã tới đích';
     bestRecordBadge.classList.remove('hidden');
     // Chỉ phát Ghost nếu đúng loại thực thể (bi với bi, xe với xe)
     const ghostIsVehicle = rec.bestGhost.length > 0 && rec.bestGhost[0].w1x !== undefined;
@@ -619,7 +660,7 @@ function syncCampaignUi(): void {
   const rec = campaignCtrl.getRecord();
   if (campaignCtrl.isCampaignActive()) {
     const st = campaignCtrl.getState();
-    labelCampaignBtn.textContent = `Hủy Chiến dịch (${st.currentIndex + 1}/${SAMPLE_SHEETS.length})`;
+    labelCampaignBtn.textContent = `Dừng chơi liền (trang ${st.currentIndex + 1})`;
     physicsWorld.setCampaignHud({
       levelIndex: st.currentIndex,
       totalLevels: SAMPLE_SHEETS.length,
@@ -627,24 +668,41 @@ function syncCampaignUi(): void {
       starsEarned: st.accumulatedStars
     });
   } else {
-    labelCampaignBtn.textContent = `Chơi Chiến dịch ${SAMPLE_SHEETS.length} màn`;
+    labelCampaignBtn.textContent = `Chơi liền ${SAMPLE_SHEETS.length} trang`;
     physicsWorld.setCampaignHud(null);
   }
   if (rec) {
-    const medalIcon = rec.medal === 'gold' ? '🥇' : rec.medal === 'silver' ? '🥈' : '🥉';
-    campaignBadgeEl.textContent = `${medalIcon} ${formatBestSec(rec.bestTotalSec, 1)} • ★${rec.bestStars}/${rec.totalLevels * 3}`;
+    campaignBadgeEl.textContent = `Lần tốt nhất: ${formatBestSec(rec.bestTotalSec, 1)}, xếp loại ${campaignCtrl.formatMedalLabel(rec.medal)}`;
     campaignBadgeEl.classList.remove('hidden');
   } else {
     campaignBadgeEl.classList.add('hidden');
   }
 }
 
+function describeRun(summary: WinRunSummary, bestSec: number | null): string {
+  const parts = [formatBestSec(summary.elapsedSec, 1)];
+  if (summary.starsTotal > 0) {
+    parts.push(
+      summary.starsCollected === 0
+        ? 'chưa nhặt ngôi sao nào'
+        : summary.starsCollected === summary.starsTotal
+          ? 'nhặt đủ sao'
+          : `nhặt ${summary.starsCollected} trong ${summary.starsTotal} sao`
+    );
+  }
+  if (summary.flipCount > 0) parts.push(`lộn ${summary.flipCount} vòng`);
+  const best = bestSec !== null && bestSec < summary.elapsedSec - 0.05 ? ` Nhanh nhất: ${formatBestSec(bestSec, 1)}.` : '';
+  return `${parts.join(', ')}.${best}`;
+}
+
 function handleWin(summary: WinRunSummary): void {
   soundEngine.playWin();
   releaseAllPadButtons();
   const activeType = physicsWorld.getActiveEntityType();
+  const recordKey = getModeRecordKey(currentLevelId, activeType);
+  const hadRecord = (getLevelRecord(recordKey)?.bestSec ?? null) !== null;
   const { record, isNewBest, starsEarned } = recordLevelCompletion(
-    getModeRecordKey(currentLevelId, activeType),
+    recordKey,
     summary.elapsedSec,
     summary.hazardHits,
     summary.usedDropAssist,
@@ -663,48 +721,54 @@ function handleWin(summary: WinRunSummary): void {
         record: campaignCtrl.getRecord()
       }
     : campaignCtrl.onLevelWon(summary.elapsedSec, starsEarned);
+  const grade = gradeRun({
+    stars: starsEarned,
+    hazardHits: summary.hazardHits,
+    usedDropAssist: summary.usedDropAssist,
+    starsCollected: summary.starsCollected,
+    starsTotal: summary.starsTotal,
+    flipCount: summary.flipCount,
+    elapsedSec: summary.elapsedSec,
+    isNewBest,
+    hadRecord
+  });
+  saveBestScore(recordKey, grade.score);
   syncCampaignUi();
   syncBestRecordUi();
   renderSampleList();
   renderVaultList();
 
-  victoryStarsEl.innerHTML = renderStarsHtml(starsEarned);
+  victoryScoreEl.textContent = String(grade.score);
+  victoryCommentEl.textContent = grade.comment;
+  victoryStarsEl.textContent = `${starsEarned} trên 3 sao`;
+  victoryTitleEl.textContent = isNewBest && hadRecord ? 'Nhanh hơn lần trước!' : 'Tới đích rồi!';
+  victoryStatsEl.textContent = describeRun(summary, record.bestSec);
+  btnVictoryNext.textContent = 'Lật trang sau';
+
   if (summary.usedDropAssist && campaignCtrl.isCampaignActive()) {
-    victoryTitleEl.textContent = 'Cần chạy thật để tính Chiến dịch!';
-    victoryStatsEl.textContent = `Đã dùng thả bi (${summary.elapsedSec.toFixed(2)}s) — Nhấn "Chơi lại (R)" để tính kỷ lục Chiến dịch!`;
-    btnVictoryNext.textContent = 'Màn tiếp';
+    victoryStatsEl.textContent = 'Lượt này được nhấc qua nên chưa tính. Bấm Làm lại để chạy thật.';
   } else if (campOutcome.campaignFinished && campOutcome.medal) {
     soundEngine.playCampaignFanfare();
-    victoryTitleEl.textContent = `Hoàn tất Chiến dịch! ${campaignCtrl.formatMedalLabel(campOutcome.medal)}`;
-    victoryStatsEl.textContent = `Tổng ${campOutcome.totalSec.toFixed(1)}s • ${campOutcome.totalStars}/${SAMPLE_SHEETS.length * 3} sao${campOutcome.isNewBest ? ' • Kỷ lục Chiến dịch mới!' : ''}`;
-    btnVictoryNext.textContent = 'Chơi lại từ màn 1';
+    victoryTitleEl.textContent = campOutcome.isNewBest ? 'Hết quyển vở, và nhanh nhất từ trước tới giờ!' : 'Hết quyển vở rồi!';
+    victoryStatsEl.textContent = `${SAMPLE_SHEETS.length} trang trong ${formatBestSec(campOutcome.totalSec, 1)}, được ${campOutcome.totalStars} trên ${SAMPLE_SHEETS.length * 3} sao. Xếp loại ${campaignCtrl.formatMedalLabel(campOutcome.medal)}.`;
+    btnVictoryNext.textContent = 'Chơi lại từ trang 1';
   } else if (campOutcome.isCampaignActive && campOutcome.nextIndex !== null) {
-    victoryTitleEl.textContent = isNewBest ? 'Kỷ lục mới!' : 'Về đích thành công!';
-    const assistNote = summary.usedDropAssist ? ' • Thả bi' : '';
-    victoryStatsEl.textContent = `Chiến dịch ${campOutcome.nextIndex}/${SAMPLE_SHEETS.length} • Tổng ${campOutcome.totalSec.toFixed(1)}s • ${starsEarned}/3 sao${assistNote}`;
-    btnVictoryNext.textContent = `Màn tiếp (${campOutcome.nextIndex + 1}/${SAMPLE_SHEETS.length})`;
-  } else {
-    victoryTitleEl.textContent = isNewBest ? 'Kỷ lục mới!' : 'Về đích thành công!';
-    const assistNote = summary.usedDropAssist ? ' • Chế độ thả bi' : '';
-    const starsNote =
-      summary.starsTotal > 0 ? ` • ★ ${summary.starsCollected}/${summary.starsTotal}` : '';
-    const flipNote = summary.flipCount > 0 ? ` • ${summary.flipCount} Flip` : '';
-    const bestLabel = record.bestSec !== null ? formatBestSec(record.bestSec, 2) : 'Chưa có';
-    victoryStatsEl.textContent = `${starsEarned}/3 sao${starsNote}${flipNote} • ${summary.elapsedSec.toFixed(2)}s • Kỷ lục: ${bestLabel}${assistNote}`;
-    btnVictoryNext.textContent = 'Màn tiếp';
+    victoryStatsEl.textContent = `${describeRun(summary, null)} Đã qua ${campOutcome.nextIndex} trên ${SAMPLE_SHEETS.length} trang.`;
   }
   victoryCardEl.classList.remove('hidden');
   physicsWorld.setControlsPaused(true);
-  btnVictoryReplay.focus();
+  btnVictoryNext.focus({ preventScroll: true });
 }
+
+const HURT_LINES = ['Úi, gai!', 'Á đau!', 'Lại gai rồi!', 'Chừa cái gai ra!'];
+let hurtCount = 0;
 
 const physicsWorld = new InkPhysicsWorld(gameCanvas, {
   onWin: handleWin,
   onDrop: () => hideVictoryCard(),
   onHazardHit: () => {
     soundEngine.playHazard();
-    const label = physicsWorld.getActiveEntityType() === 'vehicle' ? 'xe ghép' : 'viên bi';
-    showBanner(`Chạm bẫy đỏ — Đã hồi sinh ${label}!`, 'hazard');
+    showBanner(HURT_LINES[hurtCount++ % HURT_LINES.length], 'hazard');
   },
   onBounce: () => soundEngine.playBounce(),
   onJump: (isAirJump) => soundEngine.playJump(isAirJump),
@@ -718,8 +782,32 @@ const physicsWorld = new InkPhysicsWorld(gameCanvas, {
 });
 
 function clearPaperToWhite(): void {
-  paperCtx.fillStyle = PAPER_ERASER_COLOR;
-  paperCtx.fillRect(0, 0, paperCanvas.width, paperCanvas.height);
+  fillPaperBase(paperCtx, paperCanvas.width, paperCanvas.height);
+}
+
+let bareSheet: CanvasPattern | null = null;
+let photoSheet: CanvasPattern | null = null;
+
+/** Mực của cục tẩy là chính tờ giấy lúc chưa có nét, nên tẩy xong vẫn còn dòng kẻ và bóng đổ. */
+function prepareEraser(): void {
+  const sheet = document.createElement('canvas');
+  sheet.width = paperCanvas.width;
+  sheet.height = paperCanvas.height;
+  const ctx = sheet.getContext('2d')!;
+  if (hasRawPhoto) {
+    const page = paperCtx.getImageData(0, 0, sheet.width, sheet.height);
+    page.data.set(splitInk(page.data, sheet.width, sheet.height).paper);
+    ctx.putImageData(page, 0, 0);
+    photoSheet = paperCtx.createPattern(sheet, 'no-repeat');
+  } else if (!bareSheet) {
+    fillPaperBase(ctx, sheet.width, sheet.height);
+    bareSheet = paperCtx.createPattern(sheet, 'no-repeat');
+  }
+}
+
+function strokeInk(): string | CanvasPattern {
+  if (!eraserActive) return activeColor;
+  return (hasRawPhoto ? photoSheet : bareSheet) ?? PAPER_ERASER_COLOR;
 }
 
 function putImageDataOnCanvas(
@@ -732,59 +820,29 @@ function putImageDataOnCanvas(
 }
 
 function updateEntityUi(): void {
-  const activeType = physicsWorld.getActiveEntityType();
-  padNitroBtn.classList.toggle('hidden', activeType !== 'vehicle');
-  if (activeType === 'vehicle') {
-    entityBadgeEl.textContent = 'Xe ghép 2 bánh';
-    entityBadgeEl.className = 'badge-soft purple';
-    keyHintsEl.innerHTML = `
-      <span><kbd>A/D</kbd> Lái xe</span>
-      <span><kbd>Shift</kbd> Nitro</span>
-      <span><kbd>Space</kbd> Nhảy / Lật</span>
-      <span><kbd>F</kbd> Toàn màn</span>
-    `;
-  } else {
-    entityBadgeEl.textContent = 'Viên bi';
-    entityBadgeEl.className = 'badge-soft cyan';
-    keyHintsEl.innerHTML = `
-      <span><kbd>A/D</kbd> Lăn bi</span>
-      <span><kbd>Space</kbd> Nhảy</span>
-      <span><kbd>R</kbd> Hồi sinh</span>
-      <span><kbd>F</kbd> Toàn màn</span>
-    `;
-  }
+  const isVehicle = physicsWorld.getActiveEntityType() === 'vehicle';
+  padNitroBtn.classList.toggle('hidden', !isVehicle);
+  entityBadgeEl.textContent = isVehicle ? 'Đang lái xe' : 'Đang là Mực';
+  keyHintsEl.innerHTML = isVehicle
+    ? '<span><kbd>A</kbd> <kbd>D</kbd> lái</span><span><kbd>Space</kbd> nhảy</span><span><kbd>Shift</kbd> phóng</span>'
+    : '<span><kbd>A</kbd> <kbd>D</kbd> lăn</span><span><kbd>Space</kbd> nhảy</span>';
 }
 
-function updateCvStats(
-  result: InkScanResult,
-  sourceLabel?: string,
-  skipUrlEncode = false
-): void {
-  if (!skipUrlEncode) {
-    const encodedPreview = encodeLevelToToken(result, { maxCharBudget: 1520 });
-    lastShareKbText = `${(encodedPreview.charLength / 1024).toFixed(2)} KB`;
-  }
-  const vehicleLine = result.vehicle
-    ? `Đã ghép xe (${result.vehicle.hasDrawnChassis ? `${result.vehicle.chassisRects.length} mảnh khung` : 'thanh nối'})`
-    : 'Viên bi';
-  const seesawCount = result.seesaws?.length ?? 0;
-  const starCount = result.stars?.length ?? 0;
-  const portalCount = result.portals?.length ?? 0;
-  const homographyLine = lastQuadDetection?.found
-    ? `A4 (${Math.round(lastQuadDetection.confidence * 100)}%, ${lastQuadDetection.processingMs} ms)`
-    : 'Phẳng trực tiếp';
-  const workerBadge = cvWorkerClient.isWorkerActive() ? ' • Worker' : '';
-
-  cvSummaryInline.textContent = `${result.stats.processingMs}ms • ${result.stats.finalSegments} cạnh${workerBadge}`;
-  const safeSource = sourceLabel ? ` • ${escapeHtml(sourceLabel)}` : '';
-  cvStatsEl.innerHTML = `
-    <div><strong>Thời gian CV:</strong> ${result.stats.processingMs} ms${safeSource}${workerBadge}</div>
-    <div><strong>Homography 3×3:</strong> ${homographyLine}</div>
-    <div><strong>Collider:</strong> ${result.stats.finalSegments} cạnh (${result.stats.contourLoops} vòng)${seesawCount > 0 ? ` • ${seesawCount} Bập bênh/Cửa` : ''}</div>
-    <div><strong>Draw &amp; Weld:</strong> ${vehicleLine}${starCount > 0 ? ` • ${starCount} Sao` : ''}${portalCount > 0 ? ` • ${portalCount} Cổng Hồng` : ''}</div>
-    <div><strong>Mực:</strong> Tường ${result.stats.wallPixels} • Lò xo ${result.stats.bouncePixels} • Turbo ${result.stats.turboPixels ?? 0} • Bẫy ${result.stats.hazardPixels}</div>
-    <div><strong>Đích:</strong> ${result.goalZone ? 'Có' : 'Chưa vẽ'} • <strong>URL:</strong> ${lastShareKbText}</div>
-  `;
+/** Nói lại bằng lời những gì máy đọc được, để biết nét nào bị nhầm. */
+function updateCvStats(result: InkScanResult): void {
+  const seen: string[] = [];
+  seen.push(result.vehicle ? 'một chiếc xe' : 'Mực');
+  const add = (n: number, label: string) => {
+    if (n > 0) seen.push(`${n} ${label}`);
+  };
+  add(result.seesaws?.length ?? 0, 'thanh xoay');
+  add(result.stars?.length ?? 0, 'ngôi sao');
+  add(result.portals?.length ?? 0, 'cái cổng');
+  if (result.stats.bouncePixels > 0) seen.push('lò xo');
+  if ((result.stats.turboPixels ?? 0) > 0) seen.push('đường tăng tốc');
+  if (result.stats.hazardPixels > 0) seen.push('gai');
+  const goal = result.goalZone ? 'và đích' : 'nhưng chưa thấy đích màu xanh lá';
+  cvSummaryInline.textContent = `Máy đang thấy: ${seen.join(', ')}, ${goal}.`;
 }
 
 function setEntityPreference(mode: PlayEntityMode): void {
@@ -797,8 +855,8 @@ function setEntityPreference(mode: PlayEntityMode): void {
 
   entityHintEl.textContent =
     mode === 'ball'
-      ? 'Đang khóa chế độ Viên bi cổ điển (vẫn hỗ trợ Bập Bênh, Cửa Xoay, Cổng Hồng & Turbo).'
-      : '2 chấm tím = Xe • 1 chấm tím = Bập Bênh / Cửa Xoay • 2 chấm hồng = Cổng; phím 1–9 đổi màu.';
+      ? 'Mực tự chạy bộ, xe vẽ ra chỉ để ngắm.'
+      : 'Hai chấm tím là xe. Một chấm tím trên thanh đen là trục xoay. Hai chấm hồng là một cặp cổng.';
 }
 
 function selectBrushByIndex(index: number): void {
@@ -807,10 +865,8 @@ function selectBrushByIndex(index: number): void {
   eraserActive = false;
   activeColor = brush.color;
   lastBrushColor = brush.color;
-  if (brush.id === 'wheel' && preferredEntityMode === 'ball') {
-    setEntityPreference('auto');
-    showToast('Đã bật chế độ Tự động / Ghép xe cho bút màu tím.');
-  }
+  if (brush.id === 'wheel' && preferredEntityMode === 'ball') setEntityPreference('auto');
+  if (stage === 'play' && !liveArController.isRunning()) setStage('draw');
   syncPaletteUi();
 }
 
@@ -819,11 +875,6 @@ function setDrawTool(tool: DrawTool): void {
   activeTool = tool;
   toolChipButtons.forEach((btn) => {
     const isActive = btn.dataset.tool === tool;
-    btn.classList.toggle('active', isActive);
-    btn.setAttribute('aria-pressed', String(isActive));
-  });
-  quickToolButtons.forEach((btn, t) => {
-    const isActive = t === tool;
     btn.classList.toggle('active', isActive);
     btn.setAttribute('aria-pressed', String(isActive));
   });
@@ -837,106 +888,26 @@ function syncPaletteUi(): void {
       btn.classList.toggle('active', isActive);
       btn.setAttribute('aria-pressed', String(isActive));
     }
-    const qBtn = quickSwatchButtons.get(brush.id);
-    if (qBtn) {
-      qBtn.classList.toggle('active', isActive);
-      qBtn.setAttribute('aria-pressed', String(isActive));
-    }
   }
   btnEraser.classList.toggle('active', eraserActive);
   btnEraser.setAttribute('aria-pressed', String(eraserActive));
-  if (quickEraserBtn) {
-    quickEraserBtn.classList.toggle('active', eraserActive);
-    quickEraserBtn.setAttribute('aria-pressed', String(eraserActive));
-  }
 }
 
 function initPalette(): void {
   brushPaletteEl.innerHTML = '';
-  mobileQuickBarEl.innerHTML = '';
   paletteButtons.clear();
-  quickSwatchButtons.clear();
-  quickToolButtons.clear();
-
-  const row1 = document.createElement('div');
-  row1.className = 'mobile-quick-row';
-  const row2 = document.createElement('div');
-  row2.className = 'mobile-quick-row';
-
   BRUSHES.forEach((brush, index) => {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'brush-item';
-    btn.setAttribute('aria-pressed', 'false');
-    btn.title = `${brush.label} (${brush.roleDesc}) — Phím ${index + 1}`;
-    btn.innerHTML = `
-      <span class="swatch" style="background:${brush.color}"></span>
-      <span class="brush-text">
-        <span class="brush-label">${brush.label} <kbd>${index + 1}</kbd></span>
-        <span class="brush-role">${brush.roleDesc}</span>
-      </span>
-    `;
+    btn.className = 'marker';
+    btn.style.setProperty('--ink-color', brush.color);
+    btn.title = `${brush.roleDesc} (phím ${index + 1})`;
+    btn.setAttribute('aria-label', `${brush.label}. ${brush.roleDesc}`);
+    btn.innerHTML = `<span class="marker-body"><span>${brush.label}</span></span><span class="marker-band"></span><span class="marker-neck"></span><span class="marker-nib"></span>`;
     btn.addEventListener('click', () => selectBrushByIndex(index));
     paletteButtons.set(brush.id, btn);
     brushPaletteEl.appendChild(btn);
-
-    const qBtn = document.createElement('button');
-    qBtn.type = 'button';
-    qBtn.className = 'quick-swatch-btn';
-    qBtn.style.background = brush.color;
-    qBtn.setAttribute('aria-label', `Chọn bút ${brush.label} (${brush.roleDesc})`);
-    qBtn.setAttribute('aria-pressed', 'false');
-    qBtn.addEventListener('click', () => selectBrushByIndex(index));
-    quickSwatchButtons.set(brush.id, qBtn);
-    row1.appendChild(qBtn);
   });
-
-  // Đưa Tẩy / Lùi / Tới xuống Hàng 2 để Hàng 1 (6 nút màu = 283px) vừa khít điện thoại 360px không tràn ngang
-  quickEraserBtn = document.createElement('button');
-  quickEraserBtn.type = 'button';
-  quickEraserBtn.className = 'quick-swatch-btn';
-  quickEraserBtn.innerHTML = ICONS.eraser;
-  quickEraserBtn.setAttribute('aria-label', 'Bật hoặc tắt tẩy trắng');
-  quickEraserBtn.setAttribute('aria-pressed', 'false');
-  quickEraserBtn.addEventListener('click', () => toggleEraser());
-  row2.appendChild(quickEraserBtn);
-
-  quickUndoBtn = document.createElement('button');
-  quickUndoBtn.type = 'button';
-  quickUndoBtn.className = 'quick-swatch-btn';
-  quickUndoBtn.innerHTML = ICONS.undo;
-  quickUndoBtn.setAttribute('aria-label', 'Hoàn tác nét vẽ');
-  quickUndoBtn.disabled = true;
-  quickUndoBtn.addEventListener('click', () => performUndo());
-  row2.appendChild(quickUndoBtn);
-
-  quickRedoBtn = document.createElement('button');
-  quickRedoBtn.type = 'button';
-  quickRedoBtn.className = 'quick-swatch-btn';
-  quickRedoBtn.innerHTML = ICONS.redo;
-  quickRedoBtn.setAttribute('aria-label', 'Làm lại nét vẽ');
-  quickRedoBtn.disabled = true;
-  quickRedoBtn.addEventListener('click', () => performRedo());
-  row2.appendChild(quickRedoBtn);
-
-  const mobileTools: ReadonlyArray<{ id: DrawTool; label: string; icon: IconName }> = [
-    { id: 'freehand', label: 'Bút', icon: 'pen' },
-    { id: 'line', label: 'Thẳng', icon: 'line' },
-    { id: 'circle', label: 'Tròn', icon: 'circle' }
-  ];
-  for (const t of mobileTools) {
-    const tBtn = document.createElement('button');
-    tBtn.type = 'button';
-    tBtn.className = `tool-chip ${t.id === activeTool ? 'active' : ''}`;
-    tBtn.setAttribute('aria-pressed', String(t.id === activeTool));
-    tBtn.innerHTML = `<span class="icon-slot">${ICONS[t.icon]}</span><span>${t.label}</span>`;
-    tBtn.addEventListener('click', () => setDrawTool(t.id));
-    quickToolButtons.set(t.id, tBtn);
-    row2.appendChild(tBtn);
-  }
-
-  mobileQuickBarEl.appendChild(row1);
-  mobileQuickBarEl.appendChild(row2);
   syncPaletteUi();
 }
 
@@ -978,7 +949,6 @@ const quadEditorCtrl = new QuadEditorController({
   onSyncUiAfterToggle: (isDrawModeActive) => {
     quadEditorOpen = quadEditorCtrl.isOpen();
     paperCanvas.classList.toggle('is-draw-mode', isDrawModeActive);
-    syncMobileQuickBarVisibility();
     syncXrayUi();
   },
   onAfterToggleRenderOverlay: () => {
@@ -989,10 +959,9 @@ const quadEditorCtrl = new QuadEditorController({
     pushPaperSnapshot(capturePaperSnapshot(quadEditorCtrl.isOpen() ? quadBackupCtx : paperCtx));
   },
   onPutWarpedImage: (img) => putImageDataOnCanvas(paperCtx, img),
-  onWarpApplied: (det) => {
-    lastQuadDetection = det;
-    runScanAndBuildGame('Homography 3×3', true, { saveAsDraft: true });
-    showToast('Đã nắn phẳng tờ giấy A4 và dựng màn chơi!');
+  onWarpApplied: () => {
+    runScanAndBuildGame(true, { saveAsDraft: true });
+    wakeDrawing();
   },
   onToast: showToast
 });
@@ -1028,13 +997,12 @@ function ingestRawPhoto(
   drawContainOnDarkDesk(source, rawSourceCtx, rawSourceCanvas.width, rawSourceCanvas.height);
   currentRawSourceId++;
   hasRawPhoto = true;
-  currentLevelTitle = label;
+  setLevelTitle(label);
   activeLevelKey = options?.customLevelKey ?? null;
   const shouldSaveDraft = options?.saveAsDraft ?? true;
 
   const rawImg = rawSourceCtx.getImageData(0, 0, rawSourceCanvas.width, rawSourceCanvas.height);
   const det = detectPaperQuad(rawImg);
-  lastQuadDetection = det;
   quadEditorCtrl.setLastDetection(det);
   quadEditorCtrl.setEditableQuad(det.corners);
 
@@ -1048,31 +1016,54 @@ function ingestRawPhoto(
     );
     putImageDataOnCanvas(paperCtx, warped);
     syncQuadActionButtons();
-    homographyStatusEl.textContent = `Homography 3×3: Đã tự tìm 4 góc A4 (${Math.round(det.confidence * 100)}%, ${det.processingMs} ms)${det.isPortrait ? ' • Đã xoay ngang' : ''}.`;
-    runScanAndBuildGame('Auto-Homography', true, {
+    homographyStatusEl.textContent = det.isPortrait
+      ? 'Đã tự nắn phẳng và xoay ngang tờ giấy trong ảnh.'
+      : 'Đã tự nắn phẳng tờ giấy trong ảnh.';
+    runScanAndBuildGame(true, {
       customLevelKey: activeLevelKey,
       saveAsDraft: shouldSaveDraft
     });
-    showToast(`${label} — Đã tự nắn phẳng tờ A4 (${Math.round(det.confidence * 100)}%)!`);
+    wakeDrawing();
   } else if (det.found && !chkAutoHomography.checked) {
     setPaperDirty(true);
     quadEditorCtrl.openEditor();
-    showToast('Đã nhận diện 4 góc A4 — Hãy kiểm tra rồi bấm "Nắn phẳng".');
+    showToast('Đã tìm thấy 4 góc. Xem lại rồi bấm Nắn phẳng nhé.');
   } else {
     paperCtx.drawImage(rawSourceCanvas, 0, 0, paperCanvas.width, paperCanvas.height);
     syncQuadActionButtons();
     homographyStatusEl.textContent =
-      'Ảnh đã phẳng toàn khung. Bạn vẫn có thể bấm "Chỉnh 4 góc" để tinh chỉnh thủ công.';
-    runScanAndBuildGame(undefined, true, {
+      'Không thấy mép giấy nên lấy nguyên ảnh. Ảnh bị nghiêng thì bấm Vẽ tiếp rồi Chỉnh 4 góc.';
+    runScanAndBuildGame(true, {
       customLevelKey: activeLevelKey,
       saveAsDraft: shouldSaveDraft
     });
-    showToast(`Đã quét ảnh: ${label}`);
+    wakeDrawing();
   }
 }
 
+let draftTimer: number | null = null;
+
+/** Cất bản nháp lúc máy rảnh tay, để bấm Cho chạy không bị khựng. */
+function saveDraftSoon(): void {
+  if (draftTimer !== null) window.clearTimeout(draftTimer);
+  draftTimer = window.setTimeout(() => {
+    draftTimer = null;
+    if (activePointerId !== null) return saveDraftSoon();
+    saveDraftToken(encodePicture(paperCtx.getImageData(0, 0, paperCanvas.width, paperCanvas.height)).token);
+    syncRestoreDraftButton();
+  }, 700);
+}
+
+/** Thứ cần gửi đi để người khác mở được đúng tờ giấy đang nằm trên bàn. */
+function describeDrawing(): { page?: string; token?: string } {
+  if (activeLevelKey && !paperDirty) {
+    if (SAMPLE_SHEETS.some((sheet) => sheet.id === activeLevelKey)) return { page: activeLevelKey };
+    if (decodePicture(activeLevelKey) || decodeLevelFromToken(activeLevelKey)) return { token: activeLevelKey };
+  }
+  return { token: encodePicture(paperCtx.getImageData(0, 0, paperCanvas.width, paperCanvas.height)).token };
+}
+
 function runScanAndBuildGame(
-  sourceLabel?: string,
   playSound = false,
   options?: { customLevelKey?: string | null; saveAsDraft?: boolean }
 ): InkScanResult {
@@ -1095,20 +1086,14 @@ function runScanAndBuildGame(
   setPaperDirty(false);
   lastScanResult = result;
 
-  // Thống nhất ngân sách QR 1520 ký tự để levelId của người tạo khớp 100% với link/QR chia sẻ
-  const encoded = encodeLevelToToken(result, { maxCharBudget: 1520 });
-  lastShareKbText = `${(encoded.charLength / 1024).toFixed(2)} KB`;
-  currentLevelId = hashLevelKey(activeLevelKey ?? encoded.token);
-  if (options?.saveAsDraft && result.segments.length > 0) {
-    saveDraftToken(encoded.token);
-    syncRestoreDraftButton();
-  }
+  currentLevelId = hashLevelKey(activeLevelKey ?? encodeLevelToToken(result, { maxCharBudget: 1520 }).token);
+  if (options?.saveAsDraft && result.segments.length > 0) saveDraftSoon();
 
   physicsWorld.loadFromScan(result, paperCanvas);
   syncBestRecordUi();
   liveArController.resetBaseline(imgData);
   updateEntityUi();
-  updateCvStats(result, sourceLabel, true);
+  updateCvStats(result);
   syncXrayUi();
   if (playSound) soundEngine.playScan();
   return result;
@@ -1124,7 +1109,7 @@ const liveArController = new LiveArController({
       activeMode === 'camera' && mediaStream !== null && cameraVideo.videoWidth > 0;
 
     if (activeMode === 'camera' && !isCameraLive) {
-      liveArTextEl.textContent = 'LIVE-AR • Hãy bật Camera để bắt đầu quét giấy';
+      liveArTextEl.textContent = 'Bật camera lên đã nhé';
       return;
     }
 
@@ -1151,12 +1136,11 @@ const liveArController = new LiveArController({
       });
 
       if (evalRes.status === 'motion-occluded') {
-        liveArTextEl.textContent = 'LIVE-AR • Chờ tay rời khỏi khung giấy...';
+        liveArTextEl.textContent = 'Đợi tay rời khỏi tờ giấy';
         return;
       }
       if (evalRes.status === 'unchanged') {
-        const sec = (liveArController.getIntervalMs() / 1000).toFixed(1);
-        liveArTextEl.textContent = `LIVE-AR • Ổn định (${sec}s)`;
+        liveArTextEl.textContent = 'Đặt thêm bút, thước lên giấy đi';
         return;
       }
 
@@ -1184,7 +1168,6 @@ const liveArController = new LiveArController({
             if (!isLiveValid()) return;
             if (det && det.found) {
               liveCameraQuad = smoothQuadCorners(liveCameraQuad, det.corners, 0.35);
-              lastQuadDetection = det;
               quadEditorCtrl.setLastDetection(det);
               renderLiveCameraQuad(liveCameraQuad);
             }
@@ -1209,19 +1192,22 @@ const liveArController = new LiveArController({
           lastScanResult = scan;
 
           const encoded = encodeLevelToToken(scan, { maxCharBudget: 1520 });
-          lastShareKbText = `${(encoded.charLength / 1024).toFixed(2)} KB`;
           activeLevelKey = null;
           currentLevelId = hashLevelKey(encoded.token);
           syncBestRecordUi();
 
           const info = physicsWorld.updateStaticFromScan(scan, paperCanvas);
-          const stats = liveArController.getStats();
-          liveArTextEl.textContent = `LIVE-AR #${stats.updateCount} • ${info.segmentCount} cạnh (${scan.stats.processingMs} ms)${info.nudgedPlayer ? ' • Đã nâng cầu' : ''}`;
-          updateCvStats(scan, 'Live-AR Camera', true);
+          liveArTextEl.textContent = info.nudgedPlayer ? 'Cầu mới đã đỡ bạn lên' : 'Nét mới đã thành thật';
+          if (liveCameraNeedsSpawn) {
+            liveCameraNeedsSpawn = false;
+            physicsWorld.respawnPlayer(true);
+            physicsWorld.wake();
+          }
+          updateCvStats(scan);
           if (xrayEnabled) syncXrayUi();
         } catch {
           if (liveArController.isRunning()) {
-            liveArTextEl.textContent = 'LIVE-AR • Lỗi quét, đang thử lại...';
+            liveArTextEl.textContent = 'Chưa đọc được, đang thử lại';
           }
         } finally {
           liveArCameraInFlight = false;
@@ -1230,24 +1216,33 @@ const liveArController = new LiveArController({
       return;
     }
 
-    const sec = (liveArController.getIntervalMs() / 1000).toFixed(1);
-    if (!paperDirty) {
-      liveArTextEl.textContent = `LIVE-AR Giấy ảo • Đang nghe nét vẽ mới (${sec}s)`;
-      return;
-    }
+    syncLivePaper();
+  }
+});
 
-    const paperImg = paperCtx.getImageData(0, 0, paperCanvas.width, paperCanvas.height);
-    liveArController.resetBaseline(paperImg);
+/** Đọc lại tờ giấy ảo ngay khi nhấc bút, để nét mới thành cầu, tường, lò xo thật. */
+function syncLivePaper(): void {
+  if (!liveArController.isRunning() || activeMode !== 'draw' || quadEditorOpen) return;
+  if (!paperDirty || activePointerId !== null || liveScanInFlight) return;
 
-    const dispatchEpoch = ++scanEpoch;
-    const scanOpts = {
-      inkDeltaThreshold: Number(inputThreshold.value),
-      rdpEpsilon: Number(inputEpsilon.value),
-      enableVehicleDetection: preferredEntityMode !== 'ball',
-      includeDebugGrid: xrayEnabled,
-      calibration: activeCalibration
-    };
-    void cvWorkerClient.scan(paperImg, scanOpts, 'live-ar').then((scan) => {
+  const paperImg = paperCtx.getImageData(0, 0, paperCanvas.width, paperCanvas.height);
+  liveArController.resetBaseline(paperImg);
+  const dispatchEpoch = ++scanEpoch;
+  const strokeSeq = liveStrokeSeq;
+  liveScanInFlight = true;
+  void cvWorkerClient
+    .scan(
+      paperImg,
+      {
+        inkDeltaThreshold: Number(inputThreshold.value),
+        rdpEpsilon: Number(inputEpsilon.value),
+        enableVehicleDetection: preferredEntityMode !== 'ball',
+        includeDebugGrid: xrayEnabled,
+        calibration: activeCalibration
+      },
+      'live-ar'
+    )
+    .then((scan) => {
       if (
         !scan ||
         dispatchEpoch !== scanEpoch ||
@@ -1257,72 +1252,76 @@ const liveArController = new LiveArController({
       ) {
         return;
       }
-      setPaperDirty(false);
       lastScanResult = scan;
-      virtualLiveArCount++;
-
       const encoded = encodeLevelToToken(scan, { maxCharBudget: 1520 });
-      lastShareKbText = `${(encoded.charLength / 1024).toFixed(2)} KB`;
       activeLevelKey = null;
       currentLevelId = hashLevelKey(encoded.token);
       syncBestRecordUi();
-      if (scan.segments.length > 0) {
-        saveDraftToken(encoded.token);
-        syncRestoreDraftButton();
+      if (scan.segments.length > 0) saveDraftSoon();
+      physicsWorld.updateStaticFromScan(scan, paperCanvas);
+      if (strokeSeq === liveStrokeSeq) {
+        setPaperDirty(false);
+        liveInkCtx.clearRect(0, 0, liveInkCanvas.width, liveInkCanvas.height);
       }
-
-      const info = physicsWorld.updateStaticFromScan(scan, paperCanvas);
-      liveArTextEl.textContent = `LIVE-AR #${virtualLiveArCount} • Cập nhật ${info.segmentCount} cạnh (${scan.stats.processingMs} ms)`;
-      updateCvStats(scan, 'Live-AR', true);
+      liveArTextEl.textContent = 'Nét mới đã thành thật';
+      updateCvStats(scan);
       if (xrayEnabled) syncXrayUi();
+    })
+    .finally(() => {
+      liveScanInFlight = false;
     });
-  }
-});
+}
 
 function setLiveArEnabled(enabled: boolean): void {
+  const viaCamera = activeMode === 'camera' && mediaStream !== null;
+  document.body.dataset.live = enabled ? '1' : '0';
   if (enabled) {
-    if (quadEditorOpen) {
-      showToast('Hãy bấm "Nắn phẳng" hoặc "Hủy" trước khi bật Live-AR.');
-      return;
-    }
-    cancelActiveCampaign('Đã tạm thoát Chiến dịch khi bật Live-AR chỉnh sửa bản vẽ.');
-    virtualLiveArCount = 0;
-    const baseImg = paperCtx.getImageData(0, 0, paperCanvas.width, paperCanvas.height);
-    liveArController.resetBaseline(activeMode === 'camera' && mediaStream ? undefined : baseImg);
+    cancelActiveCampaign();
+    liveInkCtx.clearRect(0, 0, liveInkCanvas.width, liveInkCanvas.height);
+    liveArController.resetBaseline(
+      viaCamera ? undefined : paperCtx.getImageData(0, 0, paperCanvas.width, paperCanvas.height)
+    );
     liveArController.start();
     physicsWorld.setLiveArActive(true);
-    btnLiveAr.classList.add('live-active');
-    btnLiveAr.setAttribute('aria-pressed', 'true');
-    liveArPillEl.classList.remove('hidden');
-    setPaperDirty(paperDirty);
-
-    if (activeMode === 'camera' && mediaStream) {
-      stopCameraQuadPreviewLoop(false);
-    }
-
-    const sec = (liveArController.getIntervalMs() / 1000).toFixed(1);
-    liveArTextEl.textContent =
-      activeMode === 'camera' && mediaStream
-        ? `LIVE-AR Camera • Quét cầu/thước mỗi ${sec}s`
-        : `LIVE-AR Giấy ảo • Vẽ thêm cầu trực tiếp (${sec}s)`;
-    showToast(
-      activeMode === 'camera' && mediaStream
-        ? `Đã bật Live-AR (${sec}s): đặt thêm bút/thước lên tờ giấy để làm cầu tạm!`
-        : `Đã bật Live-AR (${sec}s): vẽ thêm cầu bên trái trong lúc bi/xe đang lăn!`
-    );
+    physicsWorld.setLiveInk(viaCamera ? null : liveInkCanvas);
+    if (viaCamera) stopCameraQuadPreviewLoop(false);
   } else {
     liveArController.stop();
     physicsWorld.setLiveArActive(false);
-    btnLiveAr.classList.remove('live-active');
-    btnLiveAr.setAttribute('aria-pressed', 'false');
-    liveArPillEl.classList.add('hidden');
-    setPaperDirty(paperDirty);
-
-    if (activeMode === 'camera' && mediaStream) {
-      startCameraQuadPreviewLoop();
-    }
+    physicsWorld.setLiveInk(null);
+    liveCameraNeedsSpawn = false;
+    if (viaCamera) startCameraQuadPreviewLoop();
   }
+  btnLiveAr.classList.toggle('live-active', enabled);
+  btnLiveAr.setAttribute('aria-pressed', String(enabled));
+  liveArPillEl.classList.toggle('hidden', !enabled);
+  liveArTextEl.textContent = viaCamera
+    ? 'Đặt thêm bút, thước lên giấy đi'
+    : 'Cứ vẽ tiếp, nét mới sẽ thành thật';
+  setPaperDirty(paperDirty);
+  renderPaperPreviewOverlay();
 }
+
+/** Chơi ngay trên tờ giấy thật đang nằm trước camera. */
+function startLiveCamera(): void {
+  if (!mediaStream || cameraVideo.videoWidth === 0) {
+    showToast('Camera chưa lên hình. Đợi một chút rồi bấm lại nhé.');
+    return;
+  }
+  hideVictoryCard();
+  hideShareBar();
+  clearStaleLevelHash();
+  clearChallengeGhost();
+  setLevelTitle('Tờ giấy trước mặt');
+  setStage('play');
+  setLiveArEnabled(true);
+  liveCameraNeedsSpawn = true;
+}
+
+btnLiveCamera.addEventListener('click', (e) => {
+  blurMouseClickedButton(btnLiveCamera, e);
+  startLiveCamera();
+});
 
 function renderLiveCameraQuad(quad: QuadCorners | null): void {
   if (!quad || activeMode !== 'camera' || !mediaStream) {
@@ -1342,7 +1341,6 @@ const cameraQuadLoop = new CameraQuadLoop({
   quadSvg: cameraQuadSvg,
   quadPoly: cameraQuadPoly,
   guideEl: cameraGuide,
-  statusEl: homographyStatusEl,
   isActive: () => mediaStream !== null && !liveArController.isRunning(),
   isAutoHomography: () => chkAutoHomography.checked,
   isAutoShutter: () => chkAutoShutter.checked,
@@ -1363,13 +1361,13 @@ function stopCameraQuadPreviewLoop(resetQuad = true): void {
   cameraQuadLoop.stop(resetQuad);
 }
 
-// --- Danh sách 5 giấy mẫu + InkVault ---
-function loadSampleByIndex(index: number, withSound = true): void {
+// --- Trang vở mẫu và bản vẽ của tôi ---
+function loadSampleByIndex(index: number, withSound = true, autoPlay = true): void {
   const safeIdx = ((index % SAMPLE_SHEETS.length) + SAMPLE_SHEETS.length) % SAMPLE_SHEETS.length;
   const sample = SAMPLE_SHEETS[safeIdx];
   campaignCtrl.syncCurrentLevelIndex(safeIdx);
   currentSampleIndex = safeIdx;
-  currentLevelTitle = sample.name;
+  setLevelTitle(sample.name);
   clearChallengeGhost();
   syncCampaignUi();
   clearStaleLevelHash();
@@ -1393,17 +1391,11 @@ function loadSampleByIndex(index: number, withSound = true): void {
   pushPaperSnapshot();
   hasRawPhoto = false;
   closeQuadEditor(false);
-  lastQuadDetection = null;
   syncQuadActionButtons();
-  sample.draw(paperCtx, paperCanvas.width, paperCanvas.height);
-  homographyStatusEl.textContent = sample.prefersVehicle
-    ? 'Mẫu Draw & Weld: Dùng phím A/D lái xe vượt vực & Space bật nhảy / lật xe!'
-    : 'Đang dùng giấy mẫu phẳng — Vẽ thêm nét hoặc bật Live-AR (1.0s) để nối cầu trực tiếp.';
-  runScanAndBuildGame(sample.prefersVehicle ? 'Draw & Weld' : undefined, withSound, {
-    customLevelKey: sample.id,
-    saveAsDraft: false
-  });
-  showToast(`Đã nạp giấy mẫu: ${sample.name}`);
+  drawSampleByHand(sample, paperCtx, paperCanvas.width, paperCanvas.height);
+  homographyStatusEl.textContent = sample.description;
+  runScanAndBuildGame(withSound, { customLevelKey: sample.id, saveAsDraft: false });
+  if (autoPlay) wakeDrawing();
 }
 
 function renderSampleList(): void {
@@ -1413,12 +1405,17 @@ function renderSampleList(): void {
     vaultCountBadge,
     thumbCache: vaultThumbCache,
     getRecordForMode,
+    getScoreForMode,
     formatBestSec,
     blurMouseClickedButton,
-    onSelectSample: (idx) => loadSampleByIndex(idx, true),
+    onSelectSample: (idx) => {
+      setBookOpen(false);
+      loadSampleByIndex(idx, true);
+    },
     onOpenVaultItem: () => {},
     onToast: showToast
   });
+  syncCurrentPage();
 }
 
 function syncRestoreDraftButton(): void {
@@ -1426,8 +1423,9 @@ function syncRestoreDraftButton(): void {
 }
 
 function loadLevelFromTokenString(token: string, title: string, isInitialBoot = false): boolean {
-  const decoded = decodeLevelFromToken(token);
-  if (!decoded) return false;
+  const isPicture = decodePicture(token) !== null;
+  const decoded = isPicture ? null : decodeLevelFromToken(token);
+  if (!isPicture && !decoded) return false;
 
   campaignCtrl.cancelCampaign();
   clearChallengeGhost();
@@ -1438,25 +1436,26 @@ function loadLevelFromTokenString(token: string, title: string, isInitialBoot = 
   if (!isInitialBoot) pushPaperSnapshot();
   hasRawPhoto = false;
   closeQuadEditor(false);
-  lastQuadDetection = null;
   syncQuadActionButtons();
+  if (isPicture || decoded?.vehicle) setEntityPreference('auto');
 
-  if (decoded.vehicle) setEntityPreference('auto');
+  paintToken(token, paperCtx, paperCanvas.width, paperCanvas.height);
+  setLevelTitle(title);
+  if (!decoded) {
+    runScanAndBuildGame(false, { customLevelKey: token, saveAsDraft: false });
+    return true;
+  }
 
-  renderLevelPreviewToPaper(decoded, paperCtx, paperCanvas.width, paperCanvas.height);
+  // Link kiểu cũ đã có sẵn khung va chạm, dùng luôn để kỷ lục cũ vẫn khớp.
   setPaperDirty(false);
   lastScanResult = decoded;
-  currentLevelTitle = title;
   activeLevelKey = token;
   currentLevelId = hashLevelKey(token);
-
   physicsWorld.loadFromScan(decoded, paperCanvas);
   syncBestRecordUi();
-  liveArController.resetBaseline(
-    paperCtx.getImageData(0, 0, paperCanvas.width, paperCanvas.height)
-  );
+  liveArController.resetBaseline(paperCtx.getImageData(0, 0, paperCanvas.width, paperCanvas.height));
   updateEntityUi();
-  updateCvStats(decoded, title, false);
+  updateCvStats(decoded);
   if (xrayEnabled) ensureXrayDebugGrid();
   syncXrayUi();
   return true;
@@ -1469,47 +1468,53 @@ function renderVaultList(): void {
     vaultCountBadge,
     thumbCache: vaultThumbCache,
     getRecordForMode,
+    getScoreForMode,
     formatBestSec,
     blurMouseClickedButton,
-    onSelectSample: (idx) => loadSampleByIndex(idx, true),
+    onSelectSample: (idx) => {
+      setBookOpen(false);
+      loadSampleByIndex(idx, true);
+    },
     onOpenVaultItem: (item) => {
       clearStaleLevelHash();
       if (loadLevelFromTokenString(item.token, item.name)) {
+        setBookOpen(false);
         soundEngine.playScan();
-        showToast(`Đã mở màn "${item.name}" từ InkVault!`);
+        wakeDrawing();
       } else {
-        showToast(`Dữ liệu màn "${item.name}" bị lỗi không thể giải mã.`);
+        showToast(`Bản vẽ "${item.name}" bị hỏng, không mở lại được.`);
       }
     },
     onToast: showToast
   });
+  syncCurrentPage();
 }
 
 function saveCurrentToVault(customName?: string): void {
   if (quadEditorOpen) {
-    showToast('Hãy bấm "Nắn phẳng" hoặc "Hủy" trước khi lưu vào InkVault.');
+    showToast('Nắn phẳng tờ giấy xong rồi hãy cất nhé.');
     return;
   }
   const scan =
     paperDirty || !lastScanResult
-      ? runScanAndBuildGame(undefined, false, { saveAsDraft: true })
+      ? runScanAndBuildGame(false, { saveAsDraft: true })
       : lastScanResult;
-  const encoded = encodeLevelToToken(scan, { maxCharBudget: 1520 });
-  const name = customName || inputVaultName.value.trim() || currentLevelTitle || 'Màn vẽ giấy A4';
+  const picture = encodePicture(paperCtx.getImageData(0, 0, paperCanvas.width, paperCanvas.height));
+  const name = customName || inputVaultName.value.trim() || currentLevelTitle || MY_DRAWING;
   const res = saveVaultLevel({
     name,
-    token: encoded.token,
+    token: describeDrawing().token ?? picture.token,
     isVehicle: scan.vehicle !== null,
-    segmentCount: encoded.segmentCount
+    segmentCount: picture.strokeCount
   });
   inputVaultName.value = '';
   renderVaultList();
   if (!res.saved) {
-    showToast('Bộ nhớ trình duyệt bị khóa hoặc đầy — Không thể lưu vào InkVault.');
+    showToast('Trình duyệt không cho lưu (đang ẩn danh, hoặc đã đầy bộ nhớ).');
   } else if (res.evictedName) {
-    showToast(`Đã lưu "${name}" (đã thay thế màn cũ nhất "${res.evictedName}").`);
+    showToast(`Đã cất "${name}". Vở đầy nên bản cũ nhất "${res.evictedName}" đã được bỏ ra.`);
   } else {
-    showToast(`Đã lưu "${name}" vào InkVault!`);
+    showToast(`Đã cất "${name}" vào vở.`);
   }
 }
 
@@ -1540,20 +1545,20 @@ inputVaultName.addEventListener('keydown', (e) => {
 btnVaultExport.addEventListener('click', () => {
   const items = listVaultLevels();
   if (items.length === 0) {
-    showToast('InkVault đang trống — Hãy lưu ít nhất 1 màn trước khi xuất JSON.');
+    showToast('Vở của bạn chưa có bản vẽ nào.');
     return;
   }
   const blob = new Blob([exportVaultPackJson()], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = 'inkalive_vault_pack.json';
+  a.download = 'quyen-vo-inkalive.json';
   a.style.display = 'none';
   document.body.appendChild(a);
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-  showToast(`Đã xuất gói ${items.length} màn chơi InkVault (.json)!`);
+  showToast(`Đã lưu ${items.length} bản vẽ ra tệp.`);
 });
 
 btnVaultImport.addEventListener('click', () => fileVaultImport.click());
@@ -1571,11 +1576,11 @@ fileVaultImport.addEventListener('change', async () => {
     renderVaultList();
     showToast(
       res.imported > 0
-        ? `Đã nhập ${res.imported} màn mới vào InkVault (tổng ${res.total}/${MAX_VAULT_ITEMS})!`
-        : 'Tất cả màn trong tệp JSON đã có sẵn trong InkVault.'
+        ? `Đã thêm ${res.imported} bản vẽ. Vở đang có ${res.total} trên ${MAX_VAULT_ITEMS}.`
+        : 'Các bản vẽ trong tệp này đã có sẵn trong vở.'
     );
   } catch {
-    showToast('Không thể đọc tệp gói JSON đã chọn.');
+    showToast('Tệp này không phải vở của InkAlive.');
   }
 });
 
@@ -1583,18 +1588,35 @@ btnRestoreDraft.addEventListener('click', () => {
   const token = loadDraftToken();
   if (!token) return;
   clearStaleLevelHash();
-  if (loadLevelFromTokenString(token, 'Bản nháp đã lưu')) {
+  if (loadLevelFromTokenString(token, 'Bản vẽ dở lần trước')) {
+    setStage('draw');
+    setBookOpen(false);
     soundEngine.playScan();
-    showToast('Đã khôi phục bản nháp gần nhất!');
   }
 });
 
-// --- Công cụ vẽ Studio Pro v5 (Vòng cọ live, Lưới Snap 20px, Quick Stamps & Hiệu chuẩn X-Ray 1-chạm) ---
-function canvasCoords(e: PointerEvent, applyGridSnap = false): { x: number; y: number } | null {
+// --- Vẽ ---
+/** Đổi toạ độ màn hình sang toạ độ giấy, tính cả lúc tờ giấy đang bị nghiêng. */
+function clientToPaper(clientX: number, clientY: number): { x: number; y: number } | null {
+  const w = paperCanvas.clientWidth;
+  const h = paperCanvas.clientHeight;
+  if (w <= 0 || h <= 0) return null;
   const rect = paperCanvas.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) return null;
-  let x = ((e.clientX - rect.left) / rect.width) * paperCanvas.width;
-  let y = ((e.clientY - rect.top) / rect.height) * paperCanvas.height;
+  const dx = clientX - (rect.left + rect.width / 2);
+  const dy = clientY - (rect.top + rect.height / 2);
+  const a = (-parseFloat(sheetEl.style.getPropertyValue('--tilt') || '0') * Math.PI) / 180;
+  const lx = dx * Math.cos(a) - dy * Math.sin(a);
+  const ly = dx * Math.sin(a) + dy * Math.cos(a);
+  return {
+    x: ((lx + w / 2) / w) * paperCanvas.width,
+    y: ((ly + h / 2) / h) * paperCanvas.height
+  };
+}
+
+function canvasCoords(e: PointerEvent, applyGridSnap = false): { x: number; y: number } | null {
+  const pt = clientToPaper(e.clientX, e.clientY);
+  if (!pt) return null;
+  let { x, y } = pt;
   if (applyGridSnap && gridSnapEnabled) {
     x = Math.round(x / 20) * 20;
     y = Math.round(y / 20) * 20;
@@ -1609,7 +1631,7 @@ function renderPaperPreviewOverlay(): void {
   // 1. Lưới chấm 20px nhẹ (chỉ nằm trên previewCanvas nên 0% ảnh hưởng ảnh CV!)
   if (gridSnapEnabled) {
     previewCtx.save();
-    previewCtx.fillStyle = 'rgba(56, 189, 248, 0.32)';
+    previewCtx.fillStyle = 'rgba(74, 122, 176, 0.45)';
     for (let y = 20; y < previewCanvas.height; y += 20) {
       for (let x = 20; x < previewCanvas.width; x += 20) {
         previewCtx.fillRect(x - 1, y - 1, 2, 2);
@@ -1620,7 +1642,7 @@ function renderPaperPreviewOverlay(): void {
 
   // 2. Xem trước hình thẳng / tròn đang kéo + thông số góc/chiều dài
   if (activePointerId !== null && activeTool !== 'freehand' && drawStartPoint && lastPoint) {
-    const strokeColor = eraserActive ? PAPER_ERASER_COLOR : activeColor;
+    const strokeColor = strokeInk();
     drawShapeOnContext(
       previewCtx,
       activeTool,
@@ -1632,21 +1654,21 @@ function renderPaperPreviewOverlay(): void {
       eraserActive
     );
 
+    // Góc dốc viết bằng bút chì cạnh đầu nét, để hai bên cân nhau
     const dx = lastPoint.x - drawStartPoint.x;
     const dy = lastPoint.y - drawStartPoint.y;
-    const dist = Math.round(Math.hypot(dx, dy));
-    if (dist > 6) {
-      const deg = Math.round((Math.atan2(-dy, dx) * 180) / Math.PI);
-      const badge = activeTool === 'line' ? `${dist}px • ${deg}°` : `r = ${dist}px`;
+    if (activeTool === 'line' && Math.hypot(dx, dy) > 24) {
+      const deg = Math.abs(Math.round((Math.atan2(-dy, Math.abs(dx)) * 180) / Math.PI));
       previewCtx.save();
-      previewCtx.font = '600 12px "JetBrains Mono", monospace';
-      const tw = previewCtx.measureText(badge).width + 12;
-      const bx = Math.min(previewCanvas.width - tw - 6, Math.max(6, lastPoint.x + 12));
-      const by = Math.max(24, lastPoint.y - 14);
-      previewCtx.fillStyle = 'rgba(15, 23, 42, 0.88)';
-      previewCtx.fillRect(bx, by - 16, tw, 20);
-      previewCtx.fillStyle = '#bae6fd';
-      previewCtx.fillText(badge, bx + 6, by - 2);
+      previewCtx.font = '26px "Patrick Hand", cursive';
+      previewCtx.fillStyle = '#5d594f';
+      previewCtx.strokeStyle = '#fbf8ee';
+      previewCtx.lineWidth = 5;
+      previewCtx.lineJoin = 'round';
+      const tx = Math.min(previewCanvas.width - 52, Math.max(8, lastPoint.x + 16));
+      const ty = Math.max(28, lastPoint.y - 14);
+      previewCtx.strokeText(`${deg}°`, tx, ty);
+      previewCtx.fillText(`${deg}°`, tx, ty);
       previewCtx.restore();
     }
     return;
@@ -1658,7 +1680,7 @@ function renderPaperPreviewOverlay(): void {
     previewCtx.beginPath();
     previewCtx.arc(hoverPaperPt.x, hoverPaperPt.y, Math.max(3, brushSize * 0.5), 0, Math.PI * 2);
     if (eraserActive) {
-      previewCtx.strokeStyle = '#0284c7';
+      previewCtx.strokeStyle = '#5d594f';
       previewCtx.setLineDash([4, 3]);
       previewCtx.lineWidth = 2;
     } else {
@@ -1670,32 +1692,136 @@ function renderPaperPreviewOverlay(): void {
   }
 }
 
-function applyQuickStamp(kind: string): void {
+// --- Hình dán: chạm để dán, hoặc kéo thả đúng chỗ mình muốn ---
+interface Sticker {
+  art: HTMLCanvasElement;
+  homeX: number;
+  homeY: number;
+}
+const stickers = new Map<string, Sticker>();
+let stickerCount = 0;
+
+function getSticker(kind: string): Sticker | null {
+  const cached = stickers.get(kind);
+  if (cached) return cached;
+  const full = document.createElement('canvas');
+  full.width = paperCanvas.width;
+  full.height = paperCanvas.height;
+  const fullCtx = full.getContext('2d', { willReadFrequently: true })!;
+  stampBlueprintOnPaper(fullCtx, kind, 0);
+  const { data } = fullCtx.getImageData(0, 0, full.width, full.height);
+  let x0 = full.width;
+  let y0 = full.height;
+  let x1 = 0;
+  let y1 = 0;
+  for (let y = 0; y < full.height; y++) {
+    for (let x = 0; x < full.width; x++) {
+      if (data[(y * full.width + x) * 4 + 3] === 0) continue;
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+    }
+  }
+  if (x1 < x0) return null;
+  const art = document.createElement('canvas');
+  art.width = x1 - x0 + 1;
+  art.height = y1 - y0 + 1;
+  art.getContext('2d')!.drawImage(full, -x0, -y0);
+  const sticker = { art, homeX: (x0 + x1) / 2, homeY: (y0 + y1) / 2 };
+  stickers.set(kind, sticker);
+  return sticker;
+}
+
+function placeSticker(kind: string, at: { x: number; y: number } | null): void {
+  const sticker = getSticker(kind);
+  if (!sticker) return;
   if (quadEditorOpen || mediaStream !== null) {
-    showToast('Hãy đóng chỉnh 4 góc / tắt Camera trước khi dán mẫu nhanh.');
+    showToast('Chụp hoặc nắn phẳng tờ giấy xong rồi hãy dán nhé.');
     return;
   }
   if (activeMode !== 'draw') switchMode('draw');
-  hideVictoryCard();
+  setStage('draw');
   hideShareBar();
   clearStaleLevelHash();
   cancelActiveCampaign();
   scanEpoch++;
   pushPaperSnapshot();
   activeLevelKey = null;
-  currentLevelTitle = 'Bản vẽ tùy chỉnh';
+  setLevelTitle(MY_DRAWING);
 
-  const msg = stampBlueprintOnPaper(paperCtx, kind, stampPlaceCount++);
+  const { art, homeX, homeY } = sticker;
+  const step = stickerCount++ % 6;
+  const cx = at ? at.x : homeX + step * 46;
+  const cy = at ? at.y : homeY + (step % 3) * 34;
+  const x = Math.max(4, Math.min(paperCanvas.width - art.width - 4, cx - art.width / 2));
+  const y = Math.max(4, Math.min(paperCanvas.height - art.height - 4, cy - art.height / 2));
+  paperCtx.drawImage(art, Math.round(x), Math.round(y));
   if (kind === 'car') setEntityPreference('auto');
   setPaperDirty(true);
-  if (msg) showToast(msg);
 }
 
 stampButtons.forEach((btn) => {
+  const kind = btn.dataset.stamp;
+  if (!kind) return;
+  const sticker = getSticker(kind);
+  const mini = btn.querySelector('canvas');
+  if (sticker && mini) {
+    const { art } = sticker;
+    const k = Math.min((mini.width - 12) / art.width, (mini.height - 12) / art.height, 1.5);
+    mini
+      .getContext('2d')!
+      .drawImage(art, (mini.width - art.width * k) / 2, (mini.height - art.height * k) / 2, art.width * k, art.height * k);
+  }
+
+  let drag: { id: number; x: number; y: number; ghost: HTMLCanvasElement | null } | null = null;
+  let justDragged = false;
+  const endDrag = () => {
+    drag?.ghost?.remove();
+    drag = null;
+  };
+
+  btn.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    justDragged = false;
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, ghost: null };
+    btn.setPointerCapture(e.pointerId);
+  });
+  btn.addEventListener('pointermove', (e) => {
+    if (!drag || drag.id !== e.pointerId || !sticker) return;
+    if (!drag.ghost) {
+      if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 9) return;
+      const k = paperCanvas.clientWidth / paperCanvas.width;
+      const ghost = document.createElement('canvas');
+      ghost.className = 'sticker-drag';
+      ghost.width = sticker.art.width;
+      ghost.height = sticker.art.height;
+      ghost.style.width = `${sticker.art.width * k}px`;
+      ghost.getContext('2d')!.drawImage(sticker.art, 0, 0);
+      document.body.appendChild(ghost);
+      drag.ghost = ghost;
+    }
+    drag.ghost.style.transform = `translate(${e.clientX}px, ${e.clientY}px) translate(-50%, -50%) rotate(-2deg)`;
+  });
+  btn.addEventListener('pointerup', (e) => {
+    if (!drag || drag.id !== e.pointerId) return;
+    const moved = drag.ghost !== null;
+    endDrag();
+    if (!moved) return;
+    justDragged = true;
+    const pt = clientToPaper(e.clientX, e.clientY);
+    if (pt && pt.x > -20 && pt.y > -20 && pt.x < paperCanvas.width + 20 && pt.y < paperCanvas.height + 20) {
+      placeSticker(kind, pt);
+    }
+  });
+  btn.addEventListener('pointercancel', endDrag);
   btn.addEventListener('click', (e) => {
     blurMouseClickedButton(btn, e);
-    const kind = btn.dataset.stamp;
-    if (kind) applyQuickStamp(kind);
+    if (justDragged) {
+      justDragged = false;
+      return;
+    }
+    placeSticker(kind, null);
   });
 });
 
@@ -1705,11 +1831,11 @@ btnGridSnap.addEventListener('click', (e) => {
   btnGridSnap.classList.toggle('active', gridSnapEnabled);
   btnGridSnap.setAttribute('aria-pressed', String(gridSnapEnabled));
   renderPaperPreviewOverlay();
-  showToast(gridSnapEnabled ? 'Đã bật Lưới chấm & hít lưới 20px.' : 'Đã tắt Lưới hít.');
 });
 
 btnTheaterMode.addEventListener('click', (e) => {
   blurMouseClickedButton(btnTheaterMode, e);
+  closeMoreMenu();
   setTheaterMode(!theaterModeActive);
 });
 
@@ -1718,15 +1844,17 @@ btnTheaterMode.addEventListener('click', (e) => {
 btnCalibrateXray.addEventListener('click', (e) => {
   blurMouseClickedButton(btnCalibrateXray, e);
   if (quadEditorOpen || mediaStream !== null) {
-    showToast('Chỉ hiệu chuẩn X-Ray khi đã đóng chỉnh 4 góc và tắt Camera.');
+    showToast('Chụp và nắn phẳng tờ giấy xong rồi mới sửa màu được.');
     return;
   }
   xrayCalibMode = !xrayCalibMode;
   if (xrayCalibMode) {
+    setStage('draw');
+    setBookOpen(false);
     xrayEnabled = true;
     ensureXrayDebugGrid(true);
     syncXrayUi();
-    showToast('Chạm trực tiếp vào 1 nét mực bị sai màu trên khung giấy để hiệu chuẩn!');
+    showToast('Chạm vào nét bị đọc sai màu trên tờ giấy.');
   }
   syncCalibrationUi();
 });
@@ -1737,8 +1865,8 @@ btnResetCalibration.addEventListener('click', (e) => {
   xrayCalibMode = false;
   clearCalibrationProfile();
   syncCalibrationUi();
-  runScanAndBuildGame('Màu mặc định', false, { saveAsDraft: false });
-  showToast('Đã đặt lại cấu hình màu mực mặc định.');
+  runScanAndBuildGame(false, { saveAsDraft: false });
+  showToast('Đã trả màu về như cũ.');
 });
 
 btnCloseCalib.addEventListener('click', () => {
@@ -1768,12 +1896,14 @@ calibRoleButtons.forEach((btn) => {
     saveCalibrationProfile(activeCalibration);
     xrayCalibMode = false;
     syncCalibrationUi();
-    runScanAndBuildGame(`Hiệu chuẩn Hue ${deltaHue >= 0 ? '+' : ''}${deltaHue}°`, true, {
-      saveAsDraft: false
-    });
-    showToast(`Đã hiệu chuẩn màu (dịch sắc độ ${deltaHue >= 0 ? '+' : ''}${deltaHue}°) & lưu tự động!`);
+    runScanAndBuildGame(true, { saveAsDraft: false });
+    showToast('Nhớ rồi. Từ giờ máy sẽ đọc màu bút này đúng hơn.');
   });
 });
+
+function strokeTargets(): CanvasRenderingContext2D[] {
+  return liveArController.isRunning() ? [paperCtx, liveInkCtx] : [paperCtx];
+}
 
 paperCanvas.addEventListener('pointerdown', (e) => {
   // Nhánh Hiệu chuẩn 1-chạm trên X-Ray: lấy mẫu màu pixel vừa bấm thay vì vẽ
@@ -1812,7 +1942,7 @@ paperCanvas.addEventListener('pointerdown', (e) => {
     const wbChroma = wbMax - wbMin;
     const wbSat = wbMax > 0 ? wbChroma / wbMax : 0;
     if (wbChroma < 24 || wbSat < 0.16) {
-      showToast('Hãy chấm đúng lên 1 nét mực CÓ MÀU (không phải nền giấy trắng hay nét đen).');
+      showToast('Chạm đúng vào một nét có màu nhé, nét đen và nền giấy thì không sửa được.');
       return;
     }
     pendingCalibSample = { r: sample[0], g: sample[1], b: sample[2], bgR, bgG, bgB };
@@ -1831,21 +1961,28 @@ paperCanvas.addEventListener('pointerdown', (e) => {
   }
   e.preventDefault();
   clearStaleLevelHash();
+  // Sửa trang mẫu thì nó thành bản vẽ của mình; bức đã đặt tên thì giữ tên.
+  if (currentLevelTitle === GIFT_DRAWING || SAMPLE_SHEETS.some((sheet) => sheet.name === currentLevelTitle)) {
+    setLevelTitle(MY_DRAWING);
+  }
   activeLevelKey = null;
-  currentLevelTitle = 'Bản vẽ tùy chỉnh';
   activePointerId = e.pointerId;
   drawStartPoint = pt;
   lastPoint = pt;
   hoverPaperPt = pt;
   paperCanvas.setPointerCapture(e.pointerId);
 
-  const strokeColor = eraserActive ? PAPER_ERASER_COLOR : activeColor;
+  if (eraserActive) prepareEraser();
+  const strokeColor = strokeInk();
+  liveStrokeSeq++;
   if (activeTool === 'freehand') {
     pushPaperSnapshot();
-    paperCtx.fillStyle = strokeColor;
-    paperCtx.beginPath();
-    paperCtx.arc(lastPoint.x, lastPoint.y, brushSize / 2, 0, Math.PI * 2);
-    paperCtx.fill();
+    for (const ctx of strokeTargets()) {
+      ctx.fillStyle = strokeColor;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, brushSize / 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
     setPaperDirty(true);
   } else {
     pendingStrokeSnapshot = capturePaperSnapshot();
@@ -1867,16 +2004,24 @@ paperCanvas.addEventListener('pointermove', (e) => {
     return;
   }
 
-  const strokeColor = eraserActive ? PAPER_ERASER_COLOR : activeColor;
+  const strokeColor = strokeInk();
   if (activeTool === 'freehand') {
-    paperCtx.strokeStyle = strokeColor;
-    paperCtx.lineWidth = brushSize;
-    paperCtx.lineCap = 'round';
-    paperCtx.lineJoin = 'round';
-    paperCtx.beginPath();
-    paperCtx.moveTo(lastPoint.x, lastPoint.y);
-    paperCtx.lineTo(pt.x, pt.y);
-    paperCtx.stroke();
+    // Lấy cả những điểm trình duyệt gom lại giữa hai khung hình, để nét cong không bị gãy khúc
+    const samples = gridSnapEnabled ? [e] : (e.getCoalescedEvents?.() ?? []);
+    const points = (samples.length > 0 ? samples : [e])
+      .map((ev) => canvasCoords(ev, true))
+      .filter((q): q is { x: number; y: number } => q !== null);
+    for (const ctx of strokeTargets()) {
+      ctx.strokeStyle = strokeColor;
+      ctx.lineWidth = brushSize;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(lastPoint.x, lastPoint.y);
+      for (const q of points) ctx.lineTo(q.x, q.y);
+      ctx.lineTo(pt.x, pt.y);
+      ctx.stroke();
+    }
     lastPoint = pt;
     setPaperDirty(true);
     renderPaperPreviewOverlay();
@@ -1899,8 +2044,10 @@ const finishPaperStroke = (e: PointerEvent) => {
       pushPaperSnapshot(pendingStrokeSnapshot);
       pendingStrokeSnapshot = null;
     }
-    const strokeColor = eraserActive ? PAPER_ERASER_COLOR : activeColor;
-    drawShapeOnContext(paperCtx, activeTool, drawStartPoint, lastPoint, strokeColor, brushSize, false);
+    const strokeColor = strokeInk();
+    for (const ctx of strokeTargets()) {
+      drawShapeOnContext(ctx, activeTool, drawStartPoint, lastPoint, strokeColor, brushSize, false);
+    }
     setPaperDirty(true);
   }
   activePointerId = null;
@@ -1908,6 +2055,7 @@ const finishPaperStroke = (e: PointerEvent) => {
   lastPoint = null;
   pendingStrokeSnapshot = null;
   renderPaperPreviewOverlay();
+  syncLivePaper();
 };
 
 paperCanvas.addEventListener('pointerup', finishPaperStroke);
@@ -1923,19 +2071,19 @@ paperCanvas.addEventListener('lostpointercapture', (e) => {
 // --- Kéo-thả ảnh (Drag & Drop) trực tiếp vào khung giấy A4 ---
 function loadImageFile(file: File): void {
   if (!file.type.startsWith('image/')) {
-    showToast('Vui lòng thả tệp hình ảnh (JPG, PNG, WebP).');
+    showToast('Đây không phải ảnh. Chọn tệp JPG, PNG hoặc WebP nhé.');
     return;
   }
   const url = URL.createObjectURL(file);
   const img = new Image();
   img.onload = () => {
     switchMode('upload');
-    ingestRawPhoto(img, file.name);
+    ingestRawPhoto(img, 'Ảnh của tôi');
     URL.revokeObjectURL(url);
   };
   img.onerror = () => {
     URL.revokeObjectURL(url);
-    showToast(`Không đọc được ảnh "${file.name}". Hãy chọn ảnh JPG, PNG hoặc WebP.`);
+    showToast('Ảnh này không mở được. Thử ảnh JPG, PNG hoặc WebP khác nhé.');
   };
   img.src = url;
 }
@@ -2043,6 +2191,7 @@ btnTouchPad.addEventListener('click', (e) => {
   touchPadMode = currentlyVisible ? 'hide' : 'show';
   if (touchPadMode === 'hide') releaseAllPadButtons();
   syncTouchPadUi();
+  closeMoreMenu();
 });
 
 window.addEventListener('blur', () => {
@@ -2070,7 +2219,8 @@ function stopCamera(): void {
   cameraVideo.srcObject = null;
   cameraVideo.classList.add('hidden');
   cameraGuide.classList.add('hidden');
-  btnStartCamera.textContent = 'Bật Camera';
+  btnStartCamera.textContent = 'Bật camera';
+  btnLiveCamera.classList.add('hidden');
   btnStartCamera.classList.remove('active');
   btnStartCamera.setAttribute('aria-pressed', 'false');
 }
@@ -2083,6 +2233,7 @@ function switchMode(mode: 'draw' | 'camera' | 'upload'): void {
     syncCalibrationUi();
   }
   activeMode = mode;
+  document.body.dataset.input = mode;
 
   tabButtons.forEach((btn) => {
     const isActive = btn.dataset.mode === mode;
@@ -2093,22 +2244,7 @@ function switchMode(mode: 'draw' | 'camera' | 'upload'): void {
 
   if (mode !== 'camera') stopCamera();
 
-  if (liveArController.isRunning()) {
-    if (mode === 'upload') {
-      setLiveArEnabled(false);
-    } else {
-      const sec = (liveArController.getIntervalMs() / 1000).toFixed(1);
-      liveArController.resetBaseline(
-        mode === 'draw'
-          ? paperCtx.getImageData(0, 0, paperCanvas.width, paperCanvas.height)
-          : undefined
-      );
-      liveArTextEl.textContent =
-        mode === 'camera'
-          ? 'LIVE-AR • Hãy bật Camera để bắt đầu quét giấy'
-          : `LIVE-AR Giấy ảo • Vẽ thêm cầu trực tiếp (${sec}s)`;
-    }
-  }
+  if (liveArController.isRunning()) setLiveArEnabled(false);
 
   btnTriggerUpload.classList.toggle('hidden', mode !== 'upload');
   btnStartCamera.classList.toggle('hidden', mode !== 'camera');
@@ -2116,19 +2252,18 @@ function switchMode(mode: 'draw' | 'camera' | 'upload'): void {
   syncQuadActionButtons();
   renderPaperPreviewOverlay();
 
-  if (mode === 'draw') {
-    inputPanelTitle.textContent = '1. Tờ giấy ảo (Vẽ trực tiếp rồi bấm Quét)';
-  } else if (mode === 'camera') {
-    inputPanelTitle.textContent = '1. Quét giấy A4 qua Camera (Homography + Live-AR)';
-  } else {
-    inputPanelTitle.textContent = '1. Tải hoặc kéo-thả ảnh giấy A4 (Tự nắn 3×3)';
-  }
+  homographyStatusEl.textContent =
+    mode === 'camera'
+      ? 'Vẽ lên giấy trắng bằng bút dạ màu, đặt lên bàn tối rồi chụp.'
+      : mode === 'upload'
+        ? 'Chọn ảnh chụp bản vẽ, hoặc kéo ảnh thả vào tờ giấy.'
+        : '';
 }
 
 tabButtons.forEach((btn, idx) => {
   btn.addEventListener('click', () => {
-    const mode = btn.dataset.mode as 'draw' | 'camera' | 'upload';
-    switchMode(mode);
+    setStage('draw');
+    switchMode(btn.dataset.mode as 'draw' | 'camera' | 'upload');
   });
 
   btn.addEventListener('keydown', (e) => {
@@ -2142,6 +2277,7 @@ tabButtons.forEach((btn, idx) => {
     e.preventDefault();
     const nextBtn = tabButtons[nextIdx];
     nextBtn.focus();
+    setStage('draw');
     switchMode(nextBtn.dataset.mode as 'draw' | 'camera' | 'upload');
   });
 });
@@ -2150,7 +2286,6 @@ btnStartCamera.addEventListener('click', async () => {
   if (mediaStream) {
     stopCamera();
     syncQuadActionButtons();
-    showToast('Đã tắt camera.');
     return;
   }
 
@@ -2159,8 +2294,8 @@ btnStartCamera.addEventListener('click', async () => {
   if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
     showToast(
       window.isSecureContext
-        ? 'Trình duyệt không hỗ trợ Camera. Hãy tải hoặc kéo-thả ảnh giấy A4.'
-        : 'Camera yêu cầu kết nối HTTPS hoặc localhost. Hãy dùng tab Tải ảnh A4.'
+        ? 'Trình duyệt này không mở được camera. Bạn chụp bằng máy khác rồi dùng Mở ảnh nhé.'
+        : 'Camera chỉ mở được trên trang https. Bạn dùng Mở ảnh nhé.'
     );
     return;
   }
@@ -2187,7 +2322,7 @@ btnStartCamera.addEventListener('click', async () => {
         if (mediaStream === stream) {
           stopCamera();
           syncQuadActionButtons();
-          showToast('Kết nối camera đã ngắt.');
+          showToast('Camera vừa bị ngắt.');
         }
       });
     });
@@ -2196,7 +2331,8 @@ btnStartCamera.addEventListener('click', async () => {
     cameraVideo.classList.remove('hidden');
     cameraGuide.classList.remove('hidden');
     syncQuadActionButtons();
-    btnStartCamera.textContent = 'Tắt Camera';
+    btnStartCamera.textContent = 'Tắt camera';
+    btnLiveCamera.classList.remove('hidden');
     btnStartCamera.classList.add('active');
     btnStartCamera.setAttribute('aria-pressed', 'true');
 
@@ -2206,25 +2342,18 @@ btnStartCamera.addEventListener('click', async () => {
       return;
     }
 
-    if (liveArController.isRunning()) {
-      liveArController.resetBaseline();
-      const sec = (liveArController.getIntervalMs() / 1000).toFixed(1);
-      liveArTextEl.textContent = `LIVE-AR Camera • Quét cầu/thước mỗi ${sec}s`;
-    } else {
-      startCameraQuadPreviewLoop();
-    }
-    showToast('Camera đã bật — Đưa tờ giấy A4 vào khung rồi bấm "Chụp & Quét" hoặc bật Live-AR!');
+    startCameraQuadPreviewLoop();
   } catch (err) {
     btnStartCamera.disabled = false;
-    btnStartCamera.textContent = 'Bật Camera';
+    btnStartCamera.textContent = 'Bật camera';
     btnStartCamera.setAttribute('aria-pressed', 'false');
     const name = err instanceof Error ? err.name : '';
     if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
-      showToast('Bạn đã từ chối quyền Camera — Hãy cho phép trong cài đặt trình duyệt hoặc kéo-thả ảnh.');
+      showToast('Trình duyệt đang chặn camera. Bấm biểu tượng ổ khóa cạnh địa chỉ web để cho phép.');
     } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
-      showToast('Không tìm thấy webcam/camera trên thiết bị. Hãy dùng tab Tải ảnh A4.');
+      showToast('Máy này không có camera. Bạn dùng Mở ảnh nhé.');
     } else {
-      showToast('Không mở được camera. Bạn có thể thử mẫu "Ảnh giấy A4 nghiêng" hoặc kéo-thả ảnh.');
+      showToast('Camera đang bận ở ứng dụng khác. Tắt ứng dụng đó rồi thử lại nhé.');
     }
   }
 });
@@ -2232,7 +2361,7 @@ btnStartCamera.addEventListener('click', async () => {
 btnCaptureFrame.addEventListener('click', (e) => {
   blurMouseClickedButton(btnCaptureFrame, e);
   if (!mediaStream || cameraVideo.videoWidth === 0) {
-    showToast('Camera chưa sẵn sàng khung hình — Hãy đợi 1 giây hoặc bấm "Bật Camera"!');
+    showToast('Camera chưa lên hình. Đợi một chút rồi bấm lại nhé.');
     return;
   }
   const ok = drawVideoCoverToContext(
@@ -2242,9 +2371,8 @@ btnCaptureFrame.addEventListener('click', (e) => {
     cameraScratchCanvas.height
   );
   if (!ok) return;
-  if (liveArController.isRunning()) setLiveArEnabled(false);
   stopCamera();
-  ingestRawPhoto(cameraScratchCanvas, 'Ảnh chụp Camera');
+  ingestRawPhoto(cameraScratchCanvas, 'Tờ giấy vừa chụp');
 });
 
   window.addEventListener('pagehide', () => {
@@ -2291,75 +2419,90 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
 
 async function openShareAndQrPanel(): Promise<void> {
   if (quadEditorOpen) {
-    showToast('Hãy bấm "Nắn phẳng" hoặc "Hủy" trước khi chia sẻ màn chơi.');
+    showToast('Nắn phẳng tờ giấy xong rồi hãy gửi nhé.');
     return;
   }
   if (theaterModeActive) setTheaterMode(false);
-  const scan = paperDirty || !lastScanResult ? runScanAndBuildGame(undefined, false, { saveAsDraft: true }) : lastScanResult;
-  // Nén 1 lần duy nhất vừa ngân sách QR (< 1.52 KB) để camera điện thoại quét 100%
-  const qrEncoded = encodeLevelToToken(scan, { maxCharBudget: 1520 });
-  const finalToken = qrEncoded.token;
-  const cleanBase = window.location.href.split('#')[0].split('?')[0];
-  const shareUrl = `${cleanBase}#level=${finalToken}`;
-  const kbText = `${(finalToken.length / 1024).toFixed(2)} KB`;
+  if (paperDirty || !lastScanResult) runScanAndBuildGame(false, { saveAsDraft: true });
+  shareDrawing = describeDrawing();
+  // Trang trong vở đã có tên; bản vẽ riêng thì để người gửi tự đặt.
+  shareNameRowEl.classList.toggle('hidden', shareDrawing.page !== undefined);
+  inputShareName.value = currentLevelTitle === MY_DRAWING ? '' : currentLevelTitle;
+  refreshShareLink();
+  shareBarEl.classList.remove('hidden');
 
-  lastShareUrl = shareUrl;
-  window.history.replaceState(null, '', `${window.location.pathname}#level=${finalToken}`);
+  if (canSendNatively) return;
+  const copied = await copyTextToClipboard(lastShareUrl);
+  if (copied) showToast('Đã chép link. Dán cho bạn là mở ra chơi được ngay.');
+}
 
-  inputShareUrl.value = shareUrl;
-  shareMetaEl.textContent = `${kbText} • ${qrEncoded.segmentCount} cạnh${scan.vehicle ? ' + Xe ghép' : ''}${qrEncoded.budgetCompressed ? ' • Nén QR' : ''}`;
+/** Dựng lại link và mã QR theo tên bức vẽ, kèm lời thách đấu nếu có. */
+function refreshShareLink(ghost?: string): void {
+  lastShareUrl = buildDrawingLink(window.location.href, { ...shareDrawing, name: inputShareName.value, ghost });
+  window.history.replaceState(null, '', lastShareUrl);
+  inputShareUrl.value = lastShareUrl;
+  shareMetaEl.textContent = currentLevelTitle;
 
-  const qr = generateQrMatrix(shareUrl);
+  const qr = generateQrMatrix(lastShareUrl);
   if (qr) {
-    // Khóa độ phân giải nguyên >= 2px/ô + Quiet Zone chuẩn ISO = 4 ô để điện thoại quét sắc nét 100%
-    const quietZone = 4;
-    const totalCells = qr.size + quietZone * 2;
-    const scale = Math.max(2, Math.floor(320 / totalCells));
-    const pixelDim = totalCells * scale;
-    qrCanvas.width = pixelDim;
-    qrCanvas.height = pixelDim;
-    drawQrToCanvas(qr, qrCtx, 0, 0, pixelDim, quietZone);
-    qrStatusEl.textContent = `QR v${qr.version} • Quét điện thoại`;
+    const cells = qr.size + 8;
+    const side = cells * Math.max(3, Math.floor(640 / cells));
+    qrCanvas.width = side;
+    qrCanvas.height = side;
+    drawQrToCanvas(qr, qrCtx, 0, 0, side, 4);
+    qrStatusEl.textContent = 'Quét để mở trên điện thoại';
   } else {
     qrCanvas.width = 240;
     qrCanvas.height = 240;
-    qrCtx.fillStyle = '#0f172a';
+    qrCtx.fillStyle = '#fbf8ee';
     qrCtx.fillRect(0, 0, qrCanvas.width, qrCanvas.height);
-    qrStatusEl.textContent = 'URL quá dài cho QR';
+    qrStatusEl.textContent = 'Bản vẽ nhiều nét quá, mã QR không chứa hết. Gửi bằng link nhé.';
   }
-
-  shareBarEl.classList.remove('hidden');
-  shareBarEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-
-  const copied = await copyTextToClipboard(shareUrl);
-  showToast(
-    copied
-      ? `Đã sao chép link & tạo mã QR offline (${kbText})!`
-      : `Đã tạo link & mã QR (${kbText}) — Nhấn "Sao chép link" ở thanh trên.`
-  );
 }
+
+inputShareName.addEventListener('input', () => {
+  setLevelTitle(cleanName(inputShareName.value) || MY_DRAWING);
+  refreshShareLink();
+});
+inputShareName.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') btnCopyShare.click();
+});
 
 btnShareLevel.addEventListener('click', (e) => {
   blurMouseClickedButton(btnShareLevel, e);
   void openShareAndQrPanel();
 });
 
+const canSendNatively = typeof navigator.share === 'function' && window.matchMedia('(pointer: coarse)').matches;
+btnSendShare.classList.toggle('hidden', !canSendNatively);
+btnCopyShare.classList.toggle('go-btn', !canSendNatively);
+btnCopyShare.classList.toggle('small', !canSendNatively);
+btnCopyShare.classList.toggle('paper-btn', canSendNatively);
+btnSendShare.addEventListener('click', () => {
+  if (!lastShareUrl) return;
+  const name = currentLevelTitle === MY_DRAWING ? 'một bức vẽ' : `bức "${currentLevelTitle}"`;
+  void navigator
+    .share({ title: 'InkAlive', text: `Mình gửi bạn ${name}. Mở ra là chạy được đấy.`, url: lastShareUrl })
+    .catch(() => {});
+});
+
 btnCopyShare.addEventListener('click', async () => {
   if (!inputShareUrl.value) return;
   const copied = await copyTextToClipboard(inputShareUrl.value);
-  showToast(copied ? 'Đã sao chép đường dẫn vào clipboard!' : 'Hãy bôi đen ô URL và nhấn Ctrl+C.');
+  showToast(copied ? 'Đã chép link.' : 'Trình duyệt không cho chép. Bôi đen ô link rồi nhấn Ctrl+C nhé.');
 });
 
 btnDownloadCard.addEventListener('click', () => {
   if (!lastShareUrl) return;
   const card = renderLevelShareCard(paperCanvas, lastShareUrl, currentLevelTitle);
-  triggerCanvasPngDownload(card, 'inkalive_level_qr_card.png');
-  showToast('Đã tải thẻ màn chơi kèm mã QR (PNG)!');
+  triggerCanvasPngDownload(card, 'ban-ve-inkalive.png');
+  showToast('Đã tải ảnh. Ai quét mã trên ảnh cũng chơi được.');
 });
 
 btnSaveFromShare.addEventListener('click', () => {
   saveCurrentToVault(currentLevelTitle);
   setLibraryTab('vault');
+  hideShareBar();
 });
 
 btnCloseShare.addEventListener('click', () => {
@@ -2370,14 +2513,14 @@ btnCloseShare.addEventListener('click', () => {
 btnPrintA4.addEventListener('click', (e) => {
   blurMouseClickedButton(btnPrintA4, e);
   const sheet = renderPrintableA4Template();
-  triggerCanvasPngDownload(sheet, 'inkalive_mau_giay_A4_in.png');
-  showToast('Đã tải tờ mẫu A4 9 màu chuẩn quét (1800×1200 PNG) sẵn sàng in!');
+  triggerCanvasPngDownload(sheet, 'giay-ve-inkalive-a4.png');
+  showToast('Đã tải tờ mẫu. In ngang khổ A4, vẽ bằng bút dạ rồi chụp lại.');
 });
 
 // --- Victory Card Actions ---
 btnVictoryReplay.addEventListener('click', (e) => {
   blurMouseClickedButton(btnVictoryReplay, e);
-  hideVictoryCard();
+  hideVictoryCard(true);
   physicsWorld.respawnPlayer(true);
 });
 
@@ -2399,78 +2542,72 @@ btnStartCampaign.addEventListener('click', (e) => {
   if (campaignCtrl.isCampaignActive()) {
     campaignCtrl.cancelCampaign();
     syncCampaignUi();
-    showToast('Đã thoát chế độ Chiến dịch.');
     return;
   }
   const firstIdx = campaignCtrl.startCampaign();
   loadSampleByIndex(firstIdx, true);
   syncCampaignUi();
-  showToast(`Bắt đầu Chiến dịch ${SAMPLE_SHEETS.length} màn — Chạy nhanh & ít chạm bẫy để giành Huy chương VÀNG!`);
+  setBookOpen(false);
 });
 
 btnGhostToggle.addEventListener('click', (e) => {
   blurMouseClickedButton(btnGhostToggle, e);
   const visible = campaignCtrl.toggleGhostVisible();
   physicsWorld.setGhostEnabled(visible);
-  btnGhostToggle.classList.toggle('active', visible);
   btnGhostToggle.setAttribute('aria-pressed', String(visible));
-  showToast(visible ? 'Đã bật bóng ma Ghost đua song song.' : 'Đã ẩn bóng ma Ghost.');
+  btnGhostToggle.textContent = visible ? 'Ẩn bóng kỷ lục' : 'Hiện bóng kỷ lục';
+  closeMoreMenu();
 });
 
 btnCopyGhostShare.addEventListener('click', async () => {
   const mode = physicsWorld.getActiveEntityType();
   const rec = getRecordForMode(currentLevelId, mode);
   if (!rec || rec.bestSec === null || rec.bestGhost.length < 2) {
-    showToast('Hãy hoàn thành màn chơi này ít nhất 1 lần (không thả bi) để có Ghost chia sẻ!');
+    showToast('Tự chạy tới đích một lần đã, rồi hãy thách bạn nhé.');
     return;
   }
   const ghostToken = campaignCtrl.createChallengeToken(mode, rec.bestSec, rec.stars, rec.bestGhost);
   if (!ghostToken) {
-    showToast('Không thể nén dữ liệu Ghost hiện tại.');
+    showToast('Lượt chạy này dài quá, không gói vào link được.');
     return;
   }
-  const scan = paperDirty || !lastScanResult ? runScanAndBuildGame(undefined, false, { saveAsDraft: true }) : lastScanResult;
-  const lvlEncoded = encodeLevelToToken(scan, { maxCharBudget: 1520 });
-  const cleanBase = window.location.href.split('#')[0].split('?')[0];
-  const challengeUrl = `${cleanBase}#level=${lvlEncoded.token}&ghost=${ghostToken}`;
-  inputShareUrl.value = challengeUrl;
-  lastShareUrl = challengeUrl;
-  window.history.replaceState(null, '', `${window.location.pathname}#level=${lvlEncoded.token}&ghost=${ghostToken}`);
-  const copied = await copyTextToClipboard(challengeUrl);
+  refreshShareLink(ghostToken);
+  const copied = await copyTextToClipboard(lastShareUrl);
   showToast(
     copied
-      ? `Đã sao chép Link + Ghost Challenge (${formatBestSec(rec.bestSec, 2)})!`
-      : `Mã Ghost (${ghostToken.length} ký tự) đã sẵn sàng trong ô chia sẻ.`
+      ? `Đã chép lời thách đấu: ${formatBestSec(rec.bestSec, 1)}. Gửi cho bạn đi!`
+      : 'Lời thách đấu nằm trong ô link phía trên.'
   );
 });
 
 function applyInlineGhostImport(): void {
   const rawInput = inputGhostToken.value.trim();
   if (!rawInput) {
-    showToast('Hãy dán mã Ghost (G1_...) hoặc link có tham số &ghost=.');
+    showToast('Dán link thách đấu bạn được gửi vào ô này nhé.');
     return;
   }
   const urlMatch = rawInput.match(/[?&#]ghost=(G1_[A-Za-z0-9_-]+)/);
   const directMatch = rawInput.match(/^(G1_[A-Za-z0-9_-]+)$/);
   const token = urlMatch ? urlMatch[1] : directMatch ? directMatch[1] : rawInput;
-  const ok = campaignCtrl.loadChallengeToken(token, 'VS');
+  const ok = campaignCtrl.loadChallengeToken(token);
   if (!ok) {
-    showToast('Mã Ghost không hợp lệ hoặc bị hỏng.');
+    showToast('Link này bị thiếu mất một đoạn. Nhờ bạn gửi lại nhé.');
     return;
   }
   const ch = campaignCtrl.getActiveChallenge()!;
   physicsWorld.setChallengeGhost({
-    label: `VS ${formatBestSec(ch.timeSec, 1)}`,
+    label: `Bạn: ${formatBestSec(ch.timeSec, 1)}`,
     timeSec: ch.timeSec,
     frames: ch.frames
   });
   physicsWorld.setGhostEnabled(true);
-  btnGhostToggle.classList.add('active');
   btnGhostToggle.setAttribute('aria-pressed', 'true');
   inputGhostToken.value = '';
   ghostImportRowEl.classList.add('hidden');
   syncChallengeGhostUi();
-  showToast(`Đã nạp Ghost đối thủ (${formatBestSec(ch.timeSec, 2)}) — Nhấn R để đua ngay!`);
+  hideShareBar();
+  wakeDrawing();
+  showToast(`Bạn của bạn chạy hết ${formatBestSec(ch.timeSec, 1)}. Đua thôi!`);
 }
 
 btnImportGhost.addEventListener('click', () => {
@@ -2494,7 +2631,6 @@ inputGhostToken.addEventListener('keydown', (e) => {
 });
 btnClearGhost.addEventListener('click', () => {
   clearChallengeGhost();
-  showToast('Đã xóa Ghost đối thủ khỏi sân chơi.');
 });
 btnCloseGhostImport.addEventListener('click', () => {
   ghostImportRowEl.classList.add('hidden');
@@ -2513,36 +2649,38 @@ btnVictoryClose.addEventListener('click', (e) => {
 });
 
 function tryLoadLevelFromLocation(isInitialBoot: boolean): boolean {
-  const token = extractLevelTokenFromLocation(window.location.hash, window.location.search);
-  if (!token) return false;
+  const link = readDrawingLink(window.location.hash, window.location.search);
+  if (!link) return false;
+  const address = window.location.href;
 
-  const ok = loadLevelFromTokenString(token, 'Màn chơi chia sẻ', isInitialBoot);
+  const pageIdx = link.page ? SAMPLE_SHEETS.findIndex((sheet) => sheet.id === link.page) : -1;
+  if (pageIdx >= 0) loadSampleByIndex(pageIdx, false, false);
+  const ok = pageIdx >= 0 || loadLevelFromTokenString(link.token ?? '', link.name ?? GIFT_DRAWING, isInitialBoot);
   if (!ok) {
     showToast(
       isInitialBoot
-        ? 'Link màn chơi không hợp lệ hoặc bị cắt cụt. Đã nạp màn mẫu mặc định.'
-        : 'Link màn chơi trong URL không hợp lệ hoặc bị cắt cụt.'
+        ? 'Link bạn mở bị thiếu một đoạn, nên mình mở trang đầu của vở.'
+        : 'Link này bị thiếu một đoạn. Nhờ bạn gửi lại nhé.'
     );
     return false;
   }
+  // Giữ địa chỉ để tải lại trang vẫn thấy đúng bức vẽ này.
+  window.history.replaceState(null, '', address);
 
-  const ghostToken = extractGhostTokenFromLocation(window.location.hash, window.location.search);
-  if (ghostToken && campaignCtrl.loadChallengeToken(ghostToken, 'VS')) {
+  if (link.ghost && campaignCtrl.loadChallengeToken(link.ghost)) {
     const ch = campaignCtrl.getActiveChallenge()!;
     physicsWorld.setChallengeGhost({
-      label: `VS ${formatBestSec(ch.timeSec, 1)}`,
+      label: `Bạn: ${formatBestSec(ch.timeSec, 1)}`,
       timeSec: ch.timeSec,
       frames: ch.frames
     });
     syncChallengeGhostUi();
-    showToast(`Đã mở màn chia sẻ kèm Ghost Challenge (${formatBestSec(ch.timeSec, 2)})!`);
+    homographyStatusEl.textContent = `Bạn của bạn chạy hết ${formatBestSec(ch.timeSec, 1)}. Bấm Cho chạy để đua với cái bóng đó.`;
   } else {
     clearChallengeGhost();
-    showToast('Đã mở màn chơi chia sẻ thành công!');
+    homographyStatusEl.textContent = 'Có người gửi bạn bản vẽ này. Bấm Cho chạy, hoặc vẽ thêm vào cũng được.';
   }
-
-  homographyStatusEl.textContent =
-    'Đã mở màn chơi từ đường dẫn / mã QR — Chơi ngay hoặc vẽ thêm nét mới bên trên!';
+  setStage('draw');
   return true;
 }
 
@@ -2553,10 +2691,11 @@ window.addEventListener('hashchange', () => {
 function toggleEraser(): void {
   eraserActive = !eraserActive;
   if (!eraserActive) activeColor = lastBrushColor;
+  if (stage === 'play' && !liveArController.isRunning()) setStage('draw');
   syncPaletteUi();
 }
 
-// --- Phím tắt toàn Studio ---
+// --- Phím tắt ---
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (quadEditorOpen) {
@@ -2572,13 +2711,20 @@ window.addEventListener('keydown', (e) => {
     } else if (!shareBarEl.classList.contains('hidden')) {
       hideShareBar();
       btnShareLevel.focus();
+    } else if (document.body.classList.contains('book-open')) {
+      setBookOpen(false);
+      btnOpenBook.focus();
+    } else if (moreMenuEl.open) {
+      closeMoreMenu();
+    } else if (stage === 'play') {
+      setStage('draw');
     }
     return;
   }
 
   // Focus trap gọn trong Victory Card dialog khi đang mở
   if (e.key === 'Tab' && isVictoryCardVisible()) {
-    const focusables = [btnVictoryReplay, btnVictoryNext, btnVictoryShare, btnVictoryClose];
+    const focusables = [btnVictoryNext, btnVictoryReplay, btnVictoryShare, btnVictoryClose];
     const idx = focusables.indexOf(document.activeElement as HTMLButtonElement);
     e.preventDefault();
     const nextIdx = e.shiftKey
@@ -2614,7 +2760,12 @@ window.addEventListener('keydown', (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey || quadEditorOpen || e.repeat) return;
 
   const lower = e.key.toLowerCase();
+  if (e.key === 'Enter' && stage === 'draw' && (target === document.body || target === null)) {
+    btnScanPlay.click();
+    return;
+  }
   if (lower === 'r') {
+    if (stage !== 'play') return;
     hideVictoryCard();
     physicsWorld.respawnPlayer(true);
     return;
@@ -2622,11 +2773,11 @@ window.addEventListener('keydown', (e) => {
   if (lower === 'm') {
     const muted = soundEngine.toggleMute();
     syncSoundUi();
-    showToast(muted ? 'Đã tắt âm thanh.' : 'Đã bật hiệu ứng âm thanh.');
+    showToast(muted ? 'Đã tắt tiếng.' : 'Đã bật tiếng.');
     return;
   }
   if (lower === 'f') {
-    setTheaterMode(!theaterModeActive);
+    if (stage === 'play') setTheaterMode(!theaterModeActive);
     return;
   }
 
@@ -2657,19 +2808,22 @@ btnRedo.addEventListener('click', () => performRedo());
 
 btnSoundToggle.addEventListener('click', (e) => {
   blurMouseClickedButton(btnSoundToggle, e);
-  const muted = soundEngine.toggleMute();
+  soundEngine.toggleMute();
   syncSoundUi();
-  showToast(muted ? 'Đã tắt âm thanh.' : 'Đã bật hiệu ứng âm thanh.');
 });
 
 btnXrayQuick.addEventListener('click', (e) => {
   blurMouseClickedButton(btnXrayQuick, e);
   if (quadEditorOpen || mediaStream !== null) {
-    showToast('Chỉ xem X-Ray khi đã đóng chỉnh 4 góc và tắt Camera.');
+    showToast('Chụp và nắn phẳng tờ giấy xong rồi mới xem được.');
     return;
   }
   xrayEnabled = !xrayEnabled;
-  if (xrayEnabled) ensureXrayDebugGrid();
+  if (xrayEnabled) {
+    setStage('draw');
+    setBookOpen(false);
+    ensureXrayDebugGrid();
+  }
   syncXrayUi();
 });
 
@@ -2689,8 +2843,8 @@ btnClearPaper.addEventListener('click', (e) => {
   blurMouseClickedButton(btnClearPaper, e);
   cancelActiveStroke();
   closeQuadEditor(false);
+  setStage('draw');
   hideShareBar();
-  hideVictoryCard();
   clearStaleLevelHash();
   clearChallengeGhost();
   cancelActiveCampaign();
@@ -2699,39 +2853,44 @@ btnClearPaper.addEventListener('click', (e) => {
   pushPaperSnapshot();
   hasRawPhoto = false;
   activeLevelKey = null;
-  currentLevelTitle = 'Bản vẽ tùy chỉnh';
-  lastQuadDetection = null;
+  setLevelTitle(MY_DRAWING);
   lastScanResult = null;
   syncQuadActionButtons();
   clearPaperToWhite();
   setPaperDirty(true);
-  homographyStatusEl.textContent = 'Đã xóa sạch tờ giấy. Vẽ bản đồ mới rồi nhấn Quét & Chơi.';
-  showToast('Đã xóa sạch tờ giấy (Ctrl+Z để khôi phục).');
+  homographyStatusEl.textContent =
+    'Vẽ một đường đen làm mặt đất, chấm một chấm cam làm Mực, chấm xanh lá làm đích.';
+  showToast('Tờ giấy mới đây.', { label: 'Lấy lại tờ cũ', onClick: performUndo, durationMs: 4200 });
 });
 
 btnModeAuto.addEventListener('click', (e) => {
   blurMouseClickedButton(btnModeAuto, e);
   if (quadEditorOpen) {
-    showToast('Hãy bấm "Nắn phẳng" hoặc "Hủy" trước khi đổi chế độ.');
+    showToast('Nắn phẳng tờ giấy xong rồi hãy đổi nhé.');
     return;
   }
   setEntityPreference('auto');
-  runScanAndBuildGame(undefined, true, { saveAsDraft: false });
+  runScanAndBuildGame(true, { saveAsDraft: false });
 });
 
 btnModeBall.addEventListener('click', (e) => {
   blurMouseClickedButton(btnModeBall, e);
   if (quadEditorOpen) {
-    showToast('Hãy bấm "Nắn phẳng" hoặc "Hủy" trước khi đổi chế độ.');
+    showToast('Nắn phẳng tờ giấy xong rồi hãy đổi nhé.');
     return;
   }
   setEntityPreference('ball');
-  runScanAndBuildGame(undefined, true, { saveAsDraft: false });
+  runScanAndBuildGame(true, { saveAsDraft: false });
 });
 
 btnLiveAr.addEventListener('click', (e) => {
   blurMouseClickedButton(btnLiveAr, e);
   setLiveArEnabled(!liveArController.isRunning());
+});
+
+btnEdit.addEventListener('click', (e) => {
+  blurMouseClickedButton(btnEdit, e);
+  setStage('draw');
 });
 
 btnScanPlay.addEventListener('click', (e) => {
@@ -2746,23 +2905,97 @@ btnScanPlay.addEventListener('click', (e) => {
       return;
     }
     if (!hasRawPhoto) {
-      showToast('Hãy bấm "Bật Camera" để chụp tờ giấy A4 trước khi quét.');
+      showToast('Bật camera và chụp tờ giấy đã nhé.');
       btnStartCamera.focus();
       return;
     }
   }
   clearStaleLevelHash();
-  if (activeLevelKey === null) {
-    currentLevelTitle = 'Bản vẽ tùy chỉnh';
+  runScanAndBuildGame(true, { saveAsDraft: activeLevelKey === null });
+  wakeDrawing();
+});
+
+// --- Quay lại thành phim ---
+const clipRecorder = new ClipRecorder();
+if (!ClipRecorder.isSupported()) btnRecord.classList.add('hidden');
+
+function syncRecordUi(): void {
+  const on = clipRecorder.isRecording();
+  recordingPillEl.classList.toggle('hidden', !on);
+  btnRecord.setAttribute('aria-pressed', String(on));
+  btnRecord.textContent = on ? 'Dừng quay và lưu phim' : 'Quay lại thành phim';
+}
+
+async function deliverClip(clip: Blob): Promise<void> {
+  syncRecordUi();
+  if (clip.size === 0) {
+    showToast('Chưa quay được hình nào. Thử lại nhé.');
+    return;
   }
-  runScanAndBuildGame(undefined, true, { saveAsDraft: activeLevelKey === null });
-  showToast('Đã chuyển nét vẽ thành màn chơi vật lý!');
+  const file = new File([clip], clipFileName(currentLevelTitle, clip.type), { type: clip.type });
+  const onPhone = coarseMediaQuery?.matches ?? false;
+  if (onPhone && navigator.canShare?.({ files: [file] })) {
+    showToast('Phim xong rồi!', {
+      label: 'Gửi đi',
+      durationMs: 12_000,
+      onClick: () => void navigator.share({ files: [file] }).catch(() => {})
+    });
+    return;
+  }
+  const url = URL.createObjectURL(file);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = file.name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  showToast('Đã lưu đoạn phim vào thư mục tải về.');
+}
+
+btnRecord.addEventListener('click', (e) => {
+  blurMouseClickedButton(btnRecord, e);
+  closeMoreMenu();
+  if (clipRecorder.isRecording()) {
+    clipRecorder.stop();
+    return;
+  }
+  hideVictoryCard();
+  physicsWorld.respawnPlayer(true);
+  physicsWorld.wake();
+  if (!clipRecorder.start(gameCanvas, (clip) => void deliverClip(clip))) {
+    showToast('Trình duyệt này không quay được.');
+    return;
+  }
+  syncRecordUi();
+  gameCanvas.focus({ preventScroll: true });
+  showToast(`Đang quay, tối đa ${CLIP_MAX_MS / 1000} giây. Chạm chữ "Đang quay" để dừng.`);
+});
+recordingPillEl.addEventListener('click', () => clipRecorder.stop());
+
+// --- Quyển vở và danh sách "Thêm" ---
+const moreMenuEl = document.querySelector('.more-menu') as HTMLDetailsElement;
+function closeMoreMenu(): void {
+  moreMenuEl.open = false;
+}
+btnOpenBook.addEventListener('click', () => {
+  setBookOpen(!document.body.classList.contains('book-open'));
+});
+window.addEventListener('pointerdown', (e) => {
+  const target = e.target as Node;
+  if (moreMenuEl.open && !moreMenuEl.contains(target)) closeMoreMenu();
+  if (
+    document.body.classList.contains('book-open') &&
+    !notebookEl.contains(target) &&
+    !btnOpenBook.contains(target)
+  ) {
+    setBookOpen(false);
+  }
 });
 
 btnRespawn.addEventListener('click', (e) => {
   blurMouseClickedButton(btnRespawn, e);
   hideVictoryCard();
   physicsWorld.respawnPlayer(true);
+  gameCanvas.focus({ preventScroll: true });
 });
 
 function scheduleCvSliderRescan(): void {
@@ -2772,7 +3005,7 @@ function scheduleCvSliderRescan(): void {
   cvRescanTimer = window.setTimeout(() => {
     cvRescanTimer = null;
     if (!quadEditorOpen && mediaStream === null) {
-      runScanAndBuildGame('Tinh chỉnh CV', false, { saveAsDraft: false });
+      runScanAndBuildGame(false, { saveAsDraft: false });
     }
   }, 160);
 }
@@ -2794,16 +3027,8 @@ inputEpsilon.addEventListener('input', () => {
 
 inputArInterval.addEventListener('input', () => {
   const ms = Number(inputArInterval.value);
-  const sec = (ms / 1000).toFixed(1);
-  labelArInterval.textContent = `${sec} s`;
-  labelLiveArBtn.textContent = `Live-AR (${sec}s)`;
+  labelArInterval.textContent = formatBestSec(ms / 1000, 1);
   liveArController.setIntervalMs(ms);
-  if (liveArController.isRunning()) {
-    liveArTextEl.textContent =
-      activeMode === 'camera' && mediaStream
-        ? `LIVE-AR Camera • Chu kỳ ${sec}s`
-        : `LIVE-AR Giấy ảo • Chu kỳ ${sec}s`;
-  }
 });
 
 chkDebugColliders.addEventListener('change', () => {
@@ -2814,6 +3039,7 @@ inputTilt.addEventListener('input', () => {
   const deg = Number(inputTilt.value);
   labelTilt.textContent = `${deg}°`;
   physicsWorld.setTiltAngle(deg);
+  syncSheetTilt();
 });
 
 btnTiltSensor.addEventListener('click', async (e) => {
@@ -2825,7 +3051,8 @@ btnTiltSensor.addEventListener('click', async (e) => {
     inputTilt.value = '0';
     labelTilt.textContent = '0°';
     physicsWorld.setTiltAngle(0);
-    showToast('Đã tắt cảm biến nghiêng và đưa trọng lực về 0°.');
+    syncSheetTilt();
+    closeMoreMenu();
     return;
   }
   const DevOrient = DeviceOrientationEvent as unknown as {
@@ -2835,18 +3062,19 @@ btnTiltSensor.addEventListener('click', async (e) => {
     try {
       const perm = await DevOrient.requestPermission();
       if (perm !== 'granted') {
-        showToast('Trình duyệt từ chối quyền cảm biến nghiêng.');
+        showToast('Điện thoại chưa cho phép đo độ nghiêng.');
         return;
       }
     } catch {
-      showToast('Không thể xin quyền cảm biến nghiêng.');
+      showToast('Máy này không đo được độ nghiêng.');
       return;
     }
   }
   tiltSensorEnabled = true;
   btnTiltSensor.classList.add('active');
   btnTiltSensor.setAttribute('aria-pressed', 'true');
-  showToast('Đã bật cảm biến nghiêng (hoạt động trên điện thoại/tablet).');
+  closeMoreMenu();
+  showToast('Giờ nghiêng điện thoại là tờ giấy nghiêng theo.');
 });
 
 window.addEventListener('deviceorientation', (e) => {
@@ -2862,28 +3090,33 @@ window.addEventListener('deviceorientation', (e) => {
   inputTilt.value = String(clamped);
   labelTilt.textContent = `${clamped}°`;
   physicsWorld.setTiltAngle(clamped);
+  syncSheetTilt();
 });
 
-// Khởi chạy ứng dụng v6 Studio Pro (Web Worker CV + 9 Màu + 12 Màn Chiến Dịch)
+// --- Mở bàn vẽ ---
 initPalette();
 syncSoundUi();
 syncCalibrationUi();
 syncHistoryButtons();
 syncTouchPadUi();
-syncMobileQuickBarVisibility();
 syncQuadActionButtons();
 syncCampaignUi();
 renderSampleList();
 renderVaultList();
 syncRestoreDraftButton();
 setEntityPreference('auto');
+setStage('draw');
+
+if (typeof ResizeObserver === 'function') {
+  new ResizeObserver(syncRenderScale).observe(gameWrapEl);
+}
+// Chữ viết tay trên canvas cần phông tải xong trước
+void document.fonts?.load('24px "Patrick Hand"', 'Mực ơi');
 
 if (!tryLoadLevelFromLocation(true)) {
-  SAMPLE_SHEETS[0].draw(paperCtx, paperCanvas.width, paperCanvas.height);
-  runScanAndBuildGame(undefined, false, {
-    customLevelKey: SAMPLE_SHEETS[0].id,
-    saveAsDraft: false
-  });
+  loadSampleByIndex(0, false, false);
+  paperHistory.clear();
+  syncHistoryButtons();
 }
 
 // Đăng ký PWA Service Worker chạy 100% offline trên production build (subpath-safe `./sw.js`)

@@ -150,7 +150,6 @@ export interface CameraQuadLoopDeps {
   quadSvg: SVGSVGElement;
   quadPoly: SVGPolygonElement;
   guideEl: HTMLElement;
-  statusEl: HTMLElement;
   isActive: () => boolean;
   isAutoHomography: () => boolean;
   isAutoShutter: () => boolean;
@@ -191,7 +190,7 @@ export class CameraQuadLoop {
       this.prevShutterQuad = null;
       d.quadSvg.classList.add('hidden');
       d.quadPoly.classList.remove('locking');
-      d.guideEl.innerHTML = `<span>Đặt tờ giấy A4 trên nền bàn tối — Nhấn "Chụp &amp; Quét"</span>`;
+      d.guideEl.innerHTML = '<span>Đặt tờ giấy lên bàn tối rồi bấm Chụp</span>';
       return;
     }
     if (this.inFlight) return;
@@ -226,10 +225,8 @@ export class CameraQuadLoop {
 
           if (maxDelta < 9) {
             this.stableTicks++;
-            const pct = Math.min(100, Math.round((this.stableTicks / 3) * 100));
             d.quadPoly.classList.add('locking');
-            d.guideEl.innerHTML = `<span>Đang khóa A4 rảnh tay: giữ yên... ${pct}%</span>`;
-            d.statusEl.textContent = `Auto-Shutter: giữ yên tờ A4 (${pct}%)...`;
+            d.guideEl.innerHTML = '<span>Giữ yên, sắp chụp</span>';
             if (this.stableTicks >= 3) {
               this.stableTicks = 0;
               d.quadPoly.classList.remove('locking');
@@ -238,25 +235,24 @@ export class CameraQuadLoop {
           } else {
             this.stableTicks = 0;
             d.quadPoly.classList.remove('locking');
-            d.guideEl.innerHTML = `<span>Đã thấy tờ A4 (${Math.round(det.confidence * 100)}%) — Giữ yên để tự chụp</span>`;
+            d.guideEl.innerHTML = '<span>Thấy tờ giấy rồi, giữ yên tay nhé</span>';
           }
         } else if (det.areaRatio < 0.2) {
           this.stableTicks = 0;
           d.quadPoly.classList.remove('locking');
-          d.guideEl.innerHTML = `<span>Đưa tờ giấy A4 lại gần khung hình hơn</span>`;
+          d.guideEl.innerHTML = '<span>Đưa máy lại gần tờ giấy hơn</span>';
         } else {
           this.stableTicks = 0;
           this.prevShutterQuad = null;
           d.quadPoly.classList.remove('locking');
-          d.guideEl.innerHTML = `<span>Đã thấy tờ A4 (${Math.round(det.confidence * 100)}%) — Nhấn "Chụp &amp; Quét"</span>`;
-          d.statusEl.textContent = `Camera bám 4 góc A4 tự động (tin cậy ${Math.round(det.confidence * 100)}%).`;
+          d.guideEl.innerHTML = '<span>Thấy tờ giấy rồi, bấm Chụp đi</span>';
         }
       } else {
         this.stableTicks = 0;
         this.prevShutterQuad = null;
         d.quadPoly.classList.remove('locking');
         d.quadSvg.classList.add('hidden');
-        d.guideEl.innerHTML = `<span>Đặt tờ giấy A4 trên nền bàn tối — Tự động bám 4 góc</span>`;
+        d.guideEl.innerHTML = '<span>Đặt tờ giấy lên bàn tối, thấy đủ 4 góc</span>';
       }
     } finally {
       this.inFlight = false;

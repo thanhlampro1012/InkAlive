@@ -1,29 +1,26 @@
 /**
- * Trình xuất tài nguyên in ấn & chia sẻ PNG thuần Canvas 2D (Zero-Dependency):
- * 1. Tờ mẫu A4 chuẩn (1800x1200) để in ra vẽ tay: có khung viền tối ngoài giúp Homography bắt dính ~99%,
- *    thanh chú giải 6 màu mực ngoài vùng chơi và lưới chấm siêu mờ.
- * 2. Thẻ màn chơi PNG kèm mã QR Code offline để lưu kỷ niệm hoặc in ra cho bạn bè quét chơi.
+ * Hai thứ mang ra khỏi màn hình được: tờ A4 để in rồi vẽ tay, và tấm ảnh bản vẽ kèm mã QR.
  */
 
 import { drawQrToCanvas, generateQrMatrix } from './qrCode';
 
-const LEGEND_ITEMS: ReadonlyArray<{ label: string; desc: string; color: string }> = [
-  { label: 'ĐEN', desc: 'Tường & Khung', color: '#18181b' },
-  { label: 'XANH DƯƠNG', desc: 'Lò xo', color: '#2563eb' },
-  { label: 'CYAN', desc: 'Đường Turbo', color: '#06b6d4' },
-  { label: 'ĐỎ', desc: 'Bẫy gai', color: '#dc2626' },
-  { label: 'CAM', desc: 'Xuất phát', color: '#f97316' },
-  { label: 'VÀNG', desc: 'Sao thu thập', color: '#facc15' },
-  { label: 'XANH LÁ', desc: 'Đích đến', color: '#16a34a' },
-  { label: 'HỒNG', desc: 'Cổng dịch chuyển (cặp)', color: '#ec4899' },
-  { label: 'TÍM', desc: '2 Bánh / Bập Bênh / Cửa Xoay', color: '#9333ea' }
+const HAND = '"Patrick Hand", "Segoe Print", cursive';
+
+const PEN_GUIDE = [
+  'đen: tường',
+  'xanh dương: lò xo',
+  'xanh ngọc: tăng tốc',
+  'đỏ: gai',
+  'cam: Mực',
+  'vàng: sao',
+  'xanh lá: đích',
+  'tím: bánh xe, trục xoay',
+  'hồng: cổng'
 ];
 
 /**
- * Tạo Canvas tờ mẫu A4 ngang (1800x1200) sẵn sàng tải PNG & in giấy thật:
- * - Nền trắng tiết kiệm mực, không cong giấy inkjet, đặt lên mặt bàn tối để Auto-Homography khóa trọn 4 mép A4.
- * - Toàn bộ chữ hướng dẫn & lưới chấm dùng xám siêu nhạt (#e2e6ec / #f1f5f9, delta luma <= 25, không màu sắc)
- *   nên bị bộ tách mực CV bỏ qua 100% — KHÔNG sinh tường/bẫy/lò xo giả khi in ra hoặc tải trực tiếp!
+ * Tờ A4 ngang (1800x1200). Mọi chữ và chấm đều xám rất nhạt nên máy quét bỏ qua,
+ * chỉ nét bút của người vẽ mới được đọc thành màn chơi.
  */
 export function renderPrintableA4Template(): HTMLCanvasElement {
   const w = 1800;
@@ -33,11 +30,9 @@ export function renderPrintableA4Template(): HTMLCanvasElement {
   canvas.height = h;
   const ctx = canvas.getContext('2d')!;
 
-  // Nền giấy A4 trắng sạch 100%
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, w, h);
 
-  // Lưới chấm siêu mờ (#f1f5f9, delta ~10) giúp vẽ đường dốc & 2 bánh xe thẳng hàng, vô hình với CV
   ctx.fillStyle = '#f1f5f9';
   for (let y = 132; y <= h - 92; y += 48) {
     for (let x = 72; x <= w - 72; x += 48) {
@@ -47,77 +42,101 @@ export function renderPrintableA4Template(): HTMLCanvasElement {
     }
   }
 
-  // Khung biên hướng dẫn siêu nhạt (luma ~230, không màu, dưới xa ngưỡng tách mực CV)
-  ctx.strokeStyle = '#e5e9f0';
-  ctx.lineWidth = 2;
-  ctx.strokeRect(48, 96, w - 96, h - 156);
-
-  // Tiêu đề & chú giải đơn sắc siêu nhạt (tuyệt đối KHÔNG in chấm màu đặc trong tờ giấy để tránh CV nhận nhầm!)
   ctx.fillStyle = '#d5dbe4';
-  ctx.font = '700 22px "Space Grotesk", system-ui, sans-serif';
-  ctx.fillText('INKALIVE — TỜ VẼ A4 CHUẨN QUÉT CAMERA (ĐẶT LÊN BÀN TỐI KHI QUÉT)', 52, 42);
-
-  ctx.font = '600 15px "JetBrains Mono", monospace';
-  const legendLine = LEGEND_ITEMS.map((item) => `${item.label}: ${item.desc}`).join('  •  ');
-  ctx.fillText(legendLine, 52, 74, w - 104);
-
-  ctx.font = '500 14px "JetBrains Mono", monospace';
+  ctx.font = `34px ${HAND}`;
+  ctx.fillText('Vẽ bằng bút dạ màu, đặt lên bàn tối rồi chụp lại trong InkAlive.', 56, 62, w - 112);
+  ctx.font = `26px ${HAND}`;
+  ctx.fillText(`Bút ${PEN_GUIDE.join(',  ')}.`, 56, 100, w - 112);
   ctx.fillText(
-    'Mẹo: 2 chấm TÍM + khung ĐEN = Xe • 1 chấm TÍM giữa/lệch = Bập Bênh/Cửa Xoay • 2 chấm HỒNG = Cổng dịch chuyển • CYAN = Turbo • VÀNG = Sao',
-    52,
-    h - 24,
-    w - 104
+    'Hai chấm tím với khung đen là một chiếc xe. Một chấm tím trên thanh đen là bập bênh. Hai chấm hồng là một cặp cổng.',
+    56,
+    h - 40,
+    w - 112
   );
-
   return canvas;
 }
 
-/**
- * Xuất thẻ màn chơi PNG gồm ảnh bản vẽ hiện tại + mã QR offline để chia sẻ nhanh.
- */
+/** Tấm ảnh để gửi đi: tờ giấy dán trên thảm cắt, mã QR ghi trên mẩu giấy nhỏ bên cạnh. */
 export function renderLevelShareCard(
   paperCanvas: HTMLCanvasElement,
   shareUrl: string,
   title: string
 ): HTMLCanvasElement {
-  const cardW = 1280;
-  const cardH = 680;
+  // Dựng theo khung 1400x760 rồi phóng đôi, để mã QR dày nét vẫn quét được từ ảnh.
+  const cardW = 1400;
+  const cardH = 760;
+  const zoom = 2;
   const canvas = document.createElement('canvas');
-  canvas.width = cardW;
-  canvas.height = cardH;
+  canvas.width = cardW * zoom;
+  canvas.height = cardH * zoom;
   const ctx = canvas.getContext('2d')!;
+  ctx.scale(zoom, zoom);
 
-  ctx.fillStyle = '#090d16';
+  ctx.fillStyle = '#1f4a43';
   ctx.fillRect(0, 0, cardW, cardH);
-
-  // Vẽ khung tờ giấy bên trái (870x580)
-  ctx.drawImage(paperCanvas, 32, 68, 870, 580);
-  ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
-  ctx.lineWidth = 3;
-  ctx.strokeRect(32, 68, 870, 580);
-
-  // Tiêu đề trên cùng (kẹp maxWidth tránh tràn mép phải khi tên dài)
-  ctx.fillStyle = '#f8fafc';
-  ctx.font = '700 24px "Space Grotesk", system-ui, sans-serif';
-  ctx.fillText(`InkAlive — ${title}`, 32, 44, cardW - 64);
-
-  // Panel mã QR bên phải
-  const qr = generateQrMatrix(shareUrl);
-  if (qr) {
-    drawQrToCanvas(qr, ctx, 928, 126, 324, 4);
-    ctx.fillStyle = '#bae6fd';
-    ctx.font = '600 17px "Space Grotesk", system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('Quét mã QR để chơi ngay', 1090, 482);
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = '500 14px "JetBrains Mono", monospace';
-    ctx.fillText(`QR v${qr.version} • ${shareUrl.length} ký tự`, 1090, 508);
-  } else {
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = '600 16px "Space Grotesk", system-ui, sans-serif';
-    ctx.fillText('Màn quá phức tạp cho QR', 940, 320);
+  for (let i = 0; i * 28 < cardW; i++) {
+    ctx.fillStyle = i % 5 === 0 ? 'rgba(220, 244, 230, 0.17)' : 'rgba(220, 244, 230, 0.085)';
+    ctx.fillRect(i * 28 + 13, 0, 1, cardH);
+    if (i * 28 < cardH) ctx.fillRect(0, i * 28 + 13, cardW, 1);
   }
 
+  const pinned = (x: number, y: number, w: number, h: number, angle: number, draw: () => void) => {
+    ctx.save();
+    ctx.translate(x + w / 2, y + h / 2);
+    ctx.rotate(angle);
+    ctx.translate(-w / 2, -h / 2);
+    ctx.shadowColor = 'rgba(8, 24, 19, 0.5)';
+    ctx.shadowBlur = 26 * zoom;
+    ctx.shadowOffsetY = 12 * zoom;
+    ctx.fillStyle = '#fbf8ee';
+    ctx.fillRect(0, 0, w, h);
+    ctx.shadowColor = 'transparent';
+    draw();
+    ctx.restore();
+  };
+  const tape = (x: number, y: number, angle: number) => {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+    ctx.fillStyle = 'rgba(238, 222, 170, 0.88)';
+    ctx.fillRect(-52, -14, 104, 28);
+    ctx.restore();
+  };
+
+  pinned(48, 100, 900, 600, -0.012, () => ctx.drawImage(paperCanvas, 0, 0, 900, 600));
+  tape(58, 112, -0.66);
+  tape(936, 102, 0.62);
+
+  ctx.fillStyle = '#eaf3ea';
+  ctx.font = `46px ${HAND}`;
+  ctx.fillText(title, 130, 66, 800);
+
+  const qr = generateQrMatrix(shareUrl);
+  pinned(990, 150, 370, 470, 0.022, () => {
+    ctx.textAlign = 'center';
+    if (qr) {
+      // Vẽ mã ra tờ riêng rồi mới dán nghiêng: vẽ thẳng từng ô sẽ hở khe trắng, máy quét khó đọc.
+      const cells = qr.size + 8;
+      const code = document.createElement('canvas');
+      code.width = cells * 8;
+      code.height = cells * 8;
+      drawQrToCanvas(qr, code.getContext('2d')!, 0, 0, code.width, 4);
+      ctx.drawImage(code, 12, 12, 346, 346);
+      ctx.fillStyle = '#1d1c24';
+      ctx.font = `36px ${HAND}`;
+      ctx.fillText('Quét để chơi', 185, 398, 340);
+      ctx.fillText('bản vẽ này', 185, 438, 340);
+    } else {
+      ctx.fillStyle = '#1d1c24';
+      ctx.font = `34px ${HAND}`;
+      ctx.fillText('Mở InkAlive', 185, 210, 340);
+      ctx.fillText('để chơi bản vẽ này', 185, 252, 340);
+    }
+  });
+  ctx.fillStyle = '#eaf3ea';
+  ctx.font = `38px ${HAND}`;
+  ctx.fillText('InkAlive', 1120, 694, 240);
+  ctx.textAlign = 'left';
   return canvas;
 }
 

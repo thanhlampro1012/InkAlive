@@ -6,6 +6,7 @@
  */
 
 import { decodeLevelFromToken } from '../share/levelCodec';
+import { decodePicture } from '../share/pictureCodec';
 import type { ColorCalibrationProfile } from '../vision/inkPipeline';
 
 export interface GhostFrame {
@@ -42,6 +43,7 @@ const KEY_RECORDS = 'inkalive:records:v1';
 const KEY_DRAFT = 'inkalive:draft:v1';
 const KEY_CALIBRATION = 'inkalive:calibration:v1';
 const KEY_CAMPAIGN = 'inkalive:campaign:v1';
+const KEY_SCORES = 'inkalive:scores:v1';
 export const MAX_VAULT_ITEMS = 24;
 const MAX_RECORDS = 60;
 
@@ -410,8 +412,9 @@ export function importVaultPackJson(rawJson: string): { imported: number; total:
       if (typeof v.token !== 'string' || v.token.length < 12) continue;
       if (seenTokens.has(v.token)) continue;
       // Kiểm tra hợp lệ token CRC-16 trước khi nạp vào InkVault (chống dữ liệu rác)
-      const decoded = decodeLevelFromToken(v.token);
-      if (!decoded) continue;
+      const picture = decodePicture(v.token);
+      const decoded = picture ? null : decodeLevelFromToken(v.token);
+      if (!picture && !decoded) continue;
 
       seenTokens.add(v.token);
       let id =
@@ -427,8 +430,8 @@ export function importVaultPackJson(rawJson: string): { imported: number; total:
         id,
         name: typeof v.name === 'string' && v.name.trim() ? v.name.trim().slice(0, 48) : 'Màn nhập JSON',
         token: v.token,
-        isVehicle: decoded.vehicle !== null,
-        segmentCount: decoded.segments.length,
+        isVehicle: decoded ? decoded.vehicle !== null : v.isVehicle === true,
+        segmentCount: decoded ? decoded.segments.length : picture!.length,
         savedAt: typeof v.savedAt === 'number' && Number.isFinite(v.savedAt) ? v.savedAt : Date.now()
       });
     }
@@ -600,4 +603,31 @@ export function saveCampaignRecord(
     }
   }
   return { record, isNewBest };
+}
+
+/** Điểm bút đỏ cao nhất của từng trang, hiện ở góc trang trong quyển vở. */
+export function getBestScore(recordKey: string): number | null {
+  try {
+    const raw = getStorage()?.getItem(KEY_SCORES);
+    const value = raw ? (JSON.parse(raw) as Record<string, unknown>)[recordKey] : null;
+    return typeof value === 'number' && value >= 0 && value <= 10 ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveBestScore(recordKey: string, score: number): void {
+  try {
+    const storage = getStorage();
+    if (!storage || (getBestScore(recordKey) ?? -1) >= score) return;
+    let all: Record<string, unknown> = {};
+    try {
+      all = JSON.parse(storage.getItem(KEY_SCORES) ?? '{}') as Record<string, unknown>;
+    } catch {
+      // Dữ liệu cũ hỏng thì ghi lại từ đầu
+    }
+    storage.setItem(KEY_SCORES, JSON.stringify({ ...all, [recordKey]: score }));
+  } catch {
+    // Trình duyệt không cho lưu thì vẫn chơi bình thường
+  }
 }

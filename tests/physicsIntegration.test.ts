@@ -24,12 +24,16 @@ function createMockCanvas(width = 900, height = 600): HTMLCanvasElement {
     restore: noop,
     beginPath: noop,
     moveTo: noop,
+    quadraticCurveTo: noop,
+    ellipse: noop,
     lineTo: noop,
     closePath: noop,
     stroke: noop,
     fill: noop,
     arc: noop,
     translate: noop,
+    scale: noop,
+    strokeText: noop,
     rotate: noop,
     setLineDash: noop,
     fillText: noop,
@@ -561,5 +565,41 @@ describe('Integration End-to-End: Matter.js Physics + Live-AR + Full v3 Pipeline
     expect(carPos!.x).toBeGreaterThan(560);
 
     world.destroy();
+  });
+
+  it('nét sàn vẽ run tay: Mực đứng đúng trên mép mực và chạy một mạch không kẹt', () => {
+    setupDomStubs();
+    const img = createWhitePaper(900, 600);
+    const top = (x: number) => Math.round(400 + 5 * Math.sin(x / 23) + 3 * Math.sin(x / 9 + 1));
+    for (let x = 30; x < 870; x++) drawRect(img, x, top(x), 1, 13, [24, 24, 27]);
+    drawCircle(img, 90, 350, 16, [249, 115, 22]);
+
+    const world = new InkPhysicsWorld(createMockCanvas(), { onWin: () => {}, onHazardHit: () => {} });
+    world.setRunning(false);
+    let clock = 1_000_000;
+    vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    const tick = world as unknown as { stepFixedPhysics(): void };
+    const step = (n: number) => {
+      for (let i = 0; i < n; i++) {
+        clock += 1000 / 60;
+        tick.stepFixedPhysics();
+      }
+    };
+
+    world.loadFromScan(scanPaperImage(img, { rdpEpsilon: 2.4 }), createMockCanvas());
+    world.respawnPlayer(true);
+    clock += 2000;
+    step(90);
+    const rest = world.getPrimaryDebugPosition()!;
+    // Bán kính 15: chân Mực cách mép mực không quá vài px, không lơ lửng, không lún
+    expect(Math.abs(rest.y + 15 - top(Math.round(rest.x)))).toBeLessThan(4);
+
+    world.setVirtualControl('right', true);
+    step(60);
+    expect(world.getPrimaryDebugPosition()!.x - rest.x).toBeGreaterThan(60);
+    step(150);
+    expect(world.getPrimaryDebugPosition()!.x).toBeGreaterThan(780);
+    world.destroy();
+    vi.restoreAllMocks();
   });
 });

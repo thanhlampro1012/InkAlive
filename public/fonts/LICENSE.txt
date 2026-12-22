@@ -1,0 +1,7 @@
+Patrick Hand: Copyright (c) 2010-2012 Patrick Wagesreiter
+Playwrite Viet Nam: Copyright (c) TypeTogether (Playwrite Project Authors)
+
+Cả hai phông được phát hành theo SIL Open Font License, Version 1.1.
+Toàn văn giấy phép: https://openfontlicense.org
+
+Các tệp .woff2 trong thư mục này là bản rút gọn bộ ký tự do Google Fonts cung cấp.

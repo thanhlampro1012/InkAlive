@@ -39,13 +39,18 @@ export function buildStaticBodiesFromScan(
     const length = Math.hypot(dx, dy);
     if (length < 4) continue;
     const angle = Math.atan2(dy, dx);
-    const thickness = Math.max(12, seg.thickness * avgScale);
+    // Gai mỏng hơn: chạm vào mực đỏ mới tính, đi sát bên cạnh thì không sao
+    const thickness = seg.role === 'hazard' ? 6 : Math.max(12, seg.thickness * avgScale);
+    // Ô lưới dính chút mực là tính cả ô, nên viền luôn phình ra khoảng 1,5 px: trừ lại cho vừa mép mực
+    const inset = seg.depth ? Math.min(thickness, seg.depth * avgScale) * 0.5 + 1.5 : 0;
+    const insetX = -Math.sin(angle) * inset;
+    const insetY = Math.cos(angle) * inset;
 
     // Matter.js tính ma sát tiếp xúc = min(bodyA.friction, bodyB.friction):
     // đặt tường = 0.90 giúp bánh xe (0.95) bám leo dốc gấp 2.4x; vát góc chamfer chống khựng khớp nối!
     const body = Matter.Bodies.rectangle(
-      (x1 + x2) * 0.5,
-      (y1 + y2) * 0.5,
+      (x1 + x2) * 0.5 + insetX,
+      (y1 + y2) * 0.5 + insetY,
       length + thickness * 0.35,
       thickness,
       {
@@ -299,7 +304,8 @@ export function createVehicleRig(
     wheels: [wheel1, wheel2],
     axles: [axle1, axle2],
     wheelRadii: [w1Spec.radius, w2Spec.radius],
-    wheelbase
+    wheelbase,
+    paperOrigin: { x: chassis.position.x - dx, y: chassis.position.y - dy }
   };
 }
 

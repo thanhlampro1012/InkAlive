@@ -1,6 +1,8 @@
 /**
- * Cấu hình 9 màu mực InkAlive v6, công cụ hình học & 7 Quick Stamps (thêm + Cổng Hồng & + Cửa Xoay).
+ * Chín cây bút, công cụ kẻ hình và các mẫu dán nhanh.
  */
+
+import { drawStarPath } from '../vision/sampleSheets';
 
 export interface BrushDef {
   id: string;
@@ -14,15 +16,15 @@ export type DrawTool = 'freehand' | 'line' | 'circle';
 export const PAPER_ERASER_COLOR = '#faf9f5';
 
 export const BRUSHES: BrushDef[] = [
-  { id: 'wall', label: 'Đen', roleDesc: 'Tường / Khung', color: '#18181b' },
-  { id: 'bounce', label: 'Dương', roleDesc: 'Bệ lò xo', color: '#2563eb' },
-  { id: 'turbo', label: 'Cyan', roleDesc: 'Đường Turbo', color: '#06b6d4' },
-  { id: 'hazard', label: 'Đỏ', roleDesc: 'Bẫy gai', color: '#dc2626' },
-  { id: 'spawn', label: 'Cam', roleDesc: 'Xuất phát', color: '#f97316' },
-  { id: 'star', label: 'Vàng', roleDesc: 'Sao thu thập', color: '#facc15' },
-  { id: 'goal', label: 'Lá', roleDesc: 'Vùng đích', color: '#16a34a' },
-  { id: 'wheel', label: 'Tím', roleDesc: 'Bánh / Chốt', color: '#9333ea' },
-  { id: 'portal', label: 'Hồng', roleDesc: 'Cổng dịch chuyển', color: '#ec4899' }
+  { id: 'wall', label: 'Tường', roleDesc: 'Mực đen: nền, tường, khung xe', color: '#18181b' },
+  { id: 'bounce', label: 'Lò xo', roleDesc: 'Mực xanh dương: chạm vào là nảy lên', color: '#2563eb' },
+  { id: 'turbo', label: 'Tăng tốc', roleDesc: 'Mực xanh ngọc: đẩy đi nhanh hơn', color: '#06b6d4' },
+  { id: 'hazard', label: 'Gai', roleDesc: 'Mực đỏ: chạm vào là phải làm lại', color: '#dc2626' },
+  { id: 'spawn', label: 'Mực', roleDesc: 'Mực cam: nhân vật của bạn', color: '#f97316' },
+  { id: 'star', label: 'Sao', roleDesc: 'Mực vàng: sao để nhặt', color: '#facc15' },
+  { id: 'goal', label: 'Đích', roleDesc: 'Mực xanh lá: nơi cần tới', color: '#16a34a' },
+  { id: 'wheel', label: 'Bánh xe', roleDesc: 'Mực tím: hai chấm là xe, một chấm trên thanh đen là trục xoay', color: '#9333ea' },
+  { id: 'portal', label: 'Cổng', roleDesc: 'Mực hồng: vẽ hai chấm để đi từ cổng này sang cổng kia', color: '#ec4899' }
 ];
 
 export const TARGET_HUE_BY_ROLE: Record<string, number> = {
@@ -80,7 +82,7 @@ export function drawShapeOnContext(
   tool: DrawTool,
   start: { x: number; y: number },
   end: { x: number; y: number },
-  color: string,
+  color: string | CanvasPattern,
   size: number,
   isPreview: boolean,
   isEraserPreview = false
@@ -144,7 +146,7 @@ export function stampBlueprintOnPaper(
     ctx.arc(cx - 52, cy, 21, 0, Math.PI * 2);
     ctx.arc(cx + 52, cy, 21, 0, Math.PI * 2);
     ctx.fill();
-    toast = 'Đã dán Xe 2 bánh Draw & Weld — Nhấn Quét & Chơi!';
+    toast = 'Có một chiếc xe rồi đó. Bấm Cho chạy thử xem.';
   } else if (kind === 'seesaw') {
     const cx = 420 + (shiftX % 120);
     const cy = 340 + shiftY;
@@ -158,7 +160,7 @@ export function stampBlueprintOnPaper(
     ctx.beginPath();
     ctx.arc(cx, cy, 16, 0, Math.PI * 2);
     ctx.fill();
-    toast = 'Đã dán Cơ cấu Bập Bênh (1 chấm tím + thanh đen)!';
+    toast = 'Đã dán một cái bập bênh.';
   } else if (kind === 'hinge') {
     const cx = 360 + (shiftX % 180);
     const cy = 210 + shiftY;
@@ -172,7 +174,7 @@ export function stampBlueprintOnPaper(
     ctx.beginPath();
     ctx.arc(cx, cy, 16, 0, Math.PI * 2);
     ctx.fill();
-    toast = 'Đã dán Cửa Xoay / Con Lắc (chốt tím lệch tâm)!';
+    toast = 'Đã dán một cánh cửa xoay.';
   } else if (kind === 'portal') {
     const x1 = 290 + (shiftX % 140);
     const y1 = 300 + shiftY;
@@ -183,7 +185,7 @@ export function stampBlueprintOnPaper(
     ctx.arc(x1, y1, 21, 0, Math.PI * 2);
     ctx.arc(x2, y2, 21, 0, Math.PI * 2);
     ctx.fill();
-    toast = 'Đã dán cặp Cổng dịch chuyển Hồng (A ↔ A)!';
+    toast = 'Đã dán hai cổng. Vào cổng này sẽ ra cổng kia.';
   } else if (kind === 'turbo') {
     const x0 = 260 + shiftX;
     const y0 = 360 + shiftY;
@@ -193,7 +195,7 @@ export function stampBlueprintOnPaper(
     ctx.moveTo(x0, y0);
     ctx.lineTo(x0 + 180, y0 - 38);
     ctx.stroke();
-    toast = 'Đã dán Đường trượt tăng tốc Turbo Cyan!';
+    toast = 'Đã dán một đoạn đường tăng tốc.';
   } else if (kind === 'bounce') {
     const x0 = 340 + shiftX;
     const y0 = 430 + shiftY;
@@ -203,15 +205,14 @@ export function stampBlueprintOnPaper(
     ctx.moveTo(x0, y0);
     ctx.lineTo(x0 + 120, y0);
     ctx.stroke();
-    toast = 'Đã dán Bệ bật lò xo Xanh dương!';
+    toast = 'Đã dán một cái lò xo.';
   } else if (kind === 'star') {
     const cx = 240 + (((stampIndex + 1) * 110) % 540);
     const cy = 190 + (((stampIndex + 1) * 47) % 190);
     ctx.fillStyle = '#facc15';
-    ctx.beginPath();
-    ctx.arc(cx, cy, 18, 0, Math.PI * 2);
+    drawStarPath(ctx, cx, cy, 21);
     ctx.fill();
-    toast = 'Đã dán Sao Vàng thu thập!';
+    toast = 'Đã dán một ngôi sao.';
   }
 
   ctx.restore();

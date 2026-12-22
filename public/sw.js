@@ -1,17 +1,19 @@
 /**
- * Service Worker Offline-First cho InkAlive v6.1 (subpath-safe cho GitHub Pages `/InkAlive/`):
- * - Navigation: Network-First (luôn cập nhật HTML mới khi có mạng, fallback cache khi offline).
- * - Same-origin assets (JS/CSS/Worker/SVG/PNG/manifest): Cache-First + tự lưu cache ở lần tải đầu.
+ * Chạy được khi mất mạng: trang HTML lấy bản mới trước, các tệp còn lại lấy từ bộ nhớ đệm trước.
  */
 
-const CACHE_NAME = 'inkalive-v6-1';
+const CACHE_NAME = 'inkalive-v7';
 const PRECACHE_REL = [
   './',
   './index.html',
   './manifest.webmanifest',
   './icon.svg',
   './icon-192.png',
-  './icon-512.png'
+  './icon-512.png',
+  './fonts/patrick-hand-latin.woff2',
+  './fonts/patrick-hand-latin-ext.woff2',
+  './fonts/patrick-hand-vietnamese.woff2',
+  './fonts/playwrite-vn.woff2'
 ];
 
 self.addEventListener('install', (event) => {

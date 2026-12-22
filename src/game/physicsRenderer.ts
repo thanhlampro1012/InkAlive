@@ -1,145 +1,412 @@
 /**
- * Bộ render Canvas 2D cho InkPhysicsWorld (v6):
- * - Tách toàn bộ đồ họa khỏi engine vật lý để dễ bảo trì & kiểm thử.
- * - Vẽ đầy đủ: Tường/Lò xo/Turbo/Bẫy, Bập Bênh & Cửa Xoay bản lề, Cổng Hồng xoáy, Sao Vàng,
- *   Ghost Kỷ lục (cyan), Ghost Đối thủ Challenge (hồng-vàng VS), Live Ghost Delta & Campaign HUD.
+ * Vẽ màn chơi ngay trên tờ giấy của người chơi.
+ *
+ * Nét mực đứng yên, xe, bánh, sao, đích… đều là mảnh cắt từ chính bản vẽ (xem inkScene.ts).
+ * File này chỉ đặt chúng đúng chỗ, thêm nhân vật Mực và vài ghi chú viết tay bên lề.
  */
 
 import Matter from 'matter-js';
 import type { GhostFrame } from './vaultStore';
+import type { InkPiece } from './inkScene';
 import {
   BALL_RADIUS,
   normalizeAngle,
+  type InkStain,
   type PhysicsRenderState,
   type RuntimePortal,
   type SeesawRig,
   type VehicleRig
 } from './physicsTypes';
 
-const STATIC_BODY_STYLES: Record<string, { fill: string; stroke: string }> = {
-  'ink:wall': { fill: 'rgba(226, 232, 240, 0.92)', stroke: '#ffffff' },
-  'ink:bounce': { fill: 'rgba(56, 189, 248, 0.9)', stroke: '#bae6fd' },
-  'ink:turbo': { fill: 'rgba(6, 182, 212, 0.94)', stroke: '#a5f3fc' },
-  'ink:hazard': { fill: 'rgba(239, 68, 68, 0.88)', stroke: '#fecaca' }
-};
-const DEFAULT_BODY_STYLE = { fill: '#94a3b8', stroke: '#e2e8f0' };
+const INK = '#1d1c24';
+const PENCIL = '#7d786c';
+const PAPER = '#faf7ee';
+const HERO_ORANGE = '#f0761c';
+const HAND = '"Patrick Hand", "Segoe Print", "Comic Sans MS", cursive';
+/** Nhịp đổi khung của nét vẽ, chậm như phim hoạt hình vẽ tay */
+const BOIL_MS = 190;
 
-function drawStarCanvas(
-  ctx: CanvasRenderingContext2D,
-  cx: number,
-  cy: number,
-  outerR: number,
-  rot: number
-): void {
-  const innerR = outerR * 0.48;
+type Ctx = CanvasRenderingContext2D;
+type Mood = 'calm' | 'happy' | 'scared' | 'hurt' | 'bored' | 'dizzy';
+
+/** Số giả ngẫu nhiên ổn định theo hạt giống, để nét run mà không nhảy loạn. */
+function noise(seed: number): number {
+  const v = Math.sin(seed * 127.1 + 311.7) * 43758.5453;
+  return v - Math.floor(v);
+}
+
+function jitter(seed: number, amount: number): number {
+  return (noise(seed) - 0.5) * 2 * amount;
+}
+
+function roughCircle(ctx: Ctx, x: number, y: number, r: number, seed: number, rough = 1.2): void {
+  const steps = Math.max(10, Math.round(r * 0.9));
+  ctx.beginPath();
+  for (let i = 0; i <= steps + 1; i++) {
+    const a = (i / steps) * Math.PI * 2 + seed;
+    const rr = r + jitter(seed + (i % steps) * 3.1, rough);
+    const px = x + Math.cos(a) * rr;
+    const py = y + Math.sin(a) * rr;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+}
+
+function roughLine(ctx: Ctx, x1: number, y1: number, x2: number, y2: number, seed: number, rough = 1): void {
+  const len = Math.hypot(x2 - x1, y2 - y1);
+  const steps = Math.max(2, Math.round(len / 26));
+  ctx.beginPath();
+  ctx.moveTo(x1 + jitter(seed, rough), y1 + jitter(seed + 1, rough));
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    ctx.lineTo(x1 + (x2 - x1) * t + jitter(seed + i * 2.3, rough), y1 + (y2 - y1) * t + jitter(seed + i * 5.9, rough));
+  }
+}
+
+function drawPiece(ctx: Ctx, piece: InkPiece, x: number, y: number, angle: number, sx = 1, sy = 1): void {
   ctx.save();
-  ctx.translate(cx, cy);
+  ctx.translate(x, y);
+  ctx.rotate(angle);
+  ctx.scale(sx, sy);
+  ctx.drawImage(piece.canvas, piece.x - piece.originX, piece.y - piece.originY);
+  ctx.restore();
+}
+
+function note(ctx: Ctx, text: string, x: number, y: number, size: number, color: string, align: CanvasTextAlign): void {
+  ctx.font = `400 ${size}px ${HAND}`;
+  ctx.textAlign = align;
+  ctx.textBaseline = 'middle';
+  // Viền màu giấy giúp chữ vẫn đọc được khi nằm đè lên nét mực.
+  if (typeof ctx.strokeText === 'function') {
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = Math.max(3, size * 0.22);
+    ctx.strokeStyle = PAPER;
+    ctx.strokeText(text, x, y);
+  }
+  ctx.fillStyle = color;
+  ctx.fillText(text, x, y);
+}
+
+/* ---------- Nhân vật Mực ---------- */
+
+const feel = { t: 0, vx: 0, vy: 0, squash: 0, squashV: 0, lookX: 0, lookY: 0 };
+
+function updateFeel(now: number, vx: number, vy: number): void {
+  const dt = Math.min(0.05, Math.max(0.001, (now - feel.t) / 1000));
+  if (now - feel.t > 400) {
+    feel.squash = 0;
+    feel.squashV = 0;
+  } else {
+    // Va đập làm đổi vận tốc đột ngột → người bẹp xuống rồi nảy lại.
+    const hit = Math.abs(vy - feel.vy) + Math.abs(vx - feel.vx) * 0.5;
+    if (hit > 2.6) feel.squashV += Math.min(9, hit * 1.1);
+    feel.squashV += (-feel.squash * 260 - feel.squashV * 15) * dt;
+    feel.squash = Math.max(-0.3, Math.min(0.42, feel.squash + feel.squashV * dt));
+  }
+  const speed = Math.hypot(vx, vy);
+  const k = Math.min(1, dt * 9);
+  const aim = Math.min(1, speed / 5);
+  feel.lookX += ((speed > 0.3 ? (vx / speed) * aim : 0) - feel.lookX) * k;
+  feel.lookY += ((speed > 0.3 ? (vy / speed) * aim : 0) - feel.lookY) * k;
+  feel.vx = vx;
+  feel.vy = vy;
+  feel.t = now;
+}
+
+function drawFace(ctx: Ctx, r: number, mood: Mood, now: number, open: number): void {
+  const gap = r * 0.43;
+  const ey = -r * 0.14;
+  const eyeW = r * 0.33;
+  const eyeH = r * (mood === 'scared' ? 0.52 : 0.42);
+  const blink = now % 3400 < 120 ? 0.12 : 1;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  for (const side of [-1, 1]) {
+    const ex = side * gap;
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = Math.max(1.4, r * 0.1);
+    if (mood === 'happy') {
+      ctx.beginPath();
+      ctx.arc(ex, ey + r * 0.1, eyeW * 0.85, Math.PI * 1.08, Math.PI * 1.92);
+      ctx.stroke();
+      continue;
+    }
+    if (mood === 'hurt') {
+      const s = eyeW * 0.72;
+      ctx.beginPath();
+      ctx.moveTo(ex - s, ey - s);
+      ctx.lineTo(ex + s, ey + s);
+      ctx.moveTo(ex + s, ey - s);
+      ctx.lineTo(ex - s, ey + s);
+      ctx.stroke();
+      continue;
+    }
+    const lid = Math.max(0.08, open * blink * (mood === 'bored' ? 0.5 : 1));
+    ctx.beginPath();
+    ctx.ellipse(ex, ey, eyeW, eyeH * lid, 0, 0, Math.PI * 2);
+    ctx.fillStyle = '#fffdf6';
+    ctx.fill();
+    ctx.stroke();
+    if (lid > 0.3) {
+      const spin = mood === 'dizzy' ? now * 0.012 + side : 0;
+      const px = mood === 'dizzy' ? Math.cos(spin) * eyeW * 0.4 : feel.lookX * eyeW * 0.46;
+      const py = mood === 'dizzy' ? Math.sin(spin) * eyeH * 0.4 : feel.lookY * eyeH * 0.46;
+      ctx.beginPath();
+      ctx.arc(ex + px, ey + py, r * (mood === 'scared' ? 0.12 : 0.17), 0, Math.PI * 2);
+      ctx.fillStyle = INK;
+      ctx.fill();
+    }
+  }
+
+  ctx.lineWidth = Math.max(1.3, r * 0.09);
+  ctx.strokeStyle = INK;
+  ctx.beginPath();
+  if (mood === 'happy') ctx.arc(0, r * 0.28, r * 0.26, 0.1, Math.PI - 0.1);
+  else if (mood === 'scared') ctx.ellipse(0, r * 0.48, r * 0.13, r * 0.18, 0, 0, Math.PI * 2);
+  else if (mood === 'hurt' || mood === 'dizzy') {
+    ctx.moveTo(-r * 0.24, r * 0.46);
+    ctx.quadraticCurveTo(-r * 0.1, r * 0.32, 0, r * 0.46);
+    ctx.quadraticCurveTo(r * 0.12, r * 0.6, r * 0.24, r * 0.44);
+  } else if (mood === 'bored') {
+    ctx.moveTo(-r * 0.18, r * 0.44);
+    ctx.lineTo(r * 0.18, r * 0.42);
+  } else ctx.arc(0, r * 0.3, r * 0.17, 0.25, Math.PI - 0.25);
+  if (open > 0.4) ctx.stroke();
+}
+
+/** Mực là chính chấm cam người chơi vẽ; nếu bản vẽ không có chấm cam thì vẽ một giọt mặc định. */
+function drawHero(
+  ctx: Ctx,
+  piece: InkPiece | null,
+  x: number,
+  y: number,
+  r: number,
+  roll: number,
+  mood: Mood,
+  now: number,
+  open: number,
+  boil: number
+): void {
+  const sx = 1 + feel.squash * 0.8;
+  const sy = 1 - feel.squash;
+  ctx.save();
+  ctx.translate(x, y + r * (1 - sy));
+  ctx.scale(sx, sy);
+  if (piece && piece.radius > 0) {
+    const k = (r * 1.1) / piece.radius;
+    ctx.save();
+    ctx.rotate(roll);
+    ctx.scale(k, k);
+    ctx.drawImage(piece.canvas, piece.x - piece.originX, piece.y - piece.originY);
+    ctx.restore();
+  } else {
+    roughCircle(ctx, 0, 0, r, boil + 4, 0.8);
+    ctx.fillStyle = HERO_ORANGE;
+    ctx.fill();
+  }
+  drawFace(ctx, r, mood, now, open);
+  ctx.restore();
+}
+
+function heroMood(state: PhysicsRenderState, vy: number): Mood {
+  if (state.won) return 'happy';
+  if (state.now - state.lastHurtAt < 700) return 'hurt';
+  if (state.flippedSec > 0.5) return 'dizzy';
+  if (state.now - state.lastStarAt < 800) return 'happy';
+  if (vy > 7.5) return 'scared';
+  if (state.stuckSec > 3) return 'bored';
+  return 'calm';
+}
+
+/* ---------- Vật thể ---------- */
+
+function drawVehicle(ctx: Ctx, rig: VehicleRig, state: PhysicsRenderState, boil: number, open: number): void {
+  const { chassis, wheels, wheelRadii } = rig;
+  const scene = state.scene;
+  const c = chassis.position;
+  // Có cửa sổ thì Mực ngồi lọt trong đó, không thì ngồi trên nóc xe.
+  const seat = scene?.seat ?? { x: 0, y: -10, radius: 0, inside: false };
+  const r = seat.inside ? Math.min(17, Math.max(9, seat.radius * 1.06)) : 13;
+  const sx = seat.x;
+  const sy = seat.inside ? seat.y : seat.y - r * 0.72;
+
+  updateFeel(state.now, chassis.velocity.x, chassis.velocity.y);
+  ctx.save();
+  ctx.translate(c.x, c.y);
+  ctx.rotate(chassis.angle);
+  ctx.translate(sx, sy);
+  drawHero(ctx, scene?.hero ?? null, 0, 0, r, 0, heroMood(state, chassis.velocity.y), state.now, open, boil);
+  ctx.restore();
+
+  if (scene?.chassis) {
+    drawPiece(ctx, scene.chassis, c.x, c.y, chassis.angle);
+  } else {
+    const parts = chassis.parts.length > 1 ? chassis.parts.slice(1) : [chassis];
+    ctx.fillStyle = INK;
+    for (const part of parts) {
+      ctx.beginPath();
+      part.vertices.forEach((v, i) => (i === 0 ? ctx.moveTo(v.x, v.y) : ctx.lineTo(v.x, v.y)));
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  for (let i = 0; i < 2; i++) {
+    const wheel = wheels[i];
+    const r = wheelRadii[i];
+    const piece = scene?.wheels[i];
+    if (piece) {
+      drawPiece(ctx, piece, wheel.position.x, wheel.position.y, wheel.angle);
+    } else {
+      roughCircle(ctx, wheel.position.x, wheel.position.y, r, boil + i * 9, 0.8);
+      ctx.fillStyle = '#8a35d8';
+      ctx.fill();
+    }
+    // Vài nét gạch nhạt để thấy bánh đang quay.
+    ctx.save();
+    ctx.translate(wheel.position.x, wheel.position.y);
+    ctx.rotate(wheel.angle);
+    ctx.strokeStyle = 'rgba(255, 250, 240, 0.78)';
+    ctx.lineWidth = Math.max(1.6, r * 0.11);
+    ctx.lineCap = 'round';
+    for (let k = 0; k < 3; k++) {
+      const a = (k * Math.PI * 2) / 3 + 0.4;
+      roughLine(ctx, Math.cos(a) * r * 0.2, Math.sin(a) * r * 0.2, Math.cos(a) * r * 0.66, Math.sin(a) * r * 0.66, k + boil, 0.5);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+}
+
+function drawBar(ctx: Ctx, rig: SeesawRig, piece: { bar: InkPiece | null; pivot: InkPiece | null } | undefined): void {
+  if (piece?.bar) {
+    drawPiece(ctx, piece.bar, rig.bar.position.x, rig.bar.position.y, rig.bar.angle - rig.initAngle);
+  } else {
+    ctx.beginPath();
+    rig.bar.vertices.forEach((v, i) => (i === 0 ? ctx.moveTo(v.x, v.y) : ctx.lineTo(v.x, v.y)));
+    ctx.closePath();
+    ctx.fillStyle = INK;
+    ctx.fill();
+  }
+  if (piece?.pivot) {
+    drawPiece(ctx, piece.pivot, rig.pivotX, rig.pivotY, rig.bar.angle - rig.initAngle);
+  } else {
+    ctx.beginPath();
+    ctx.arc(rig.pivotX, rig.pivotY, rig.pivotRadius * 0.8, 0, Math.PI * 2);
+    ctx.fillStyle = '#8a35d8';
+    ctx.fill();
+  }
+  ctx.beginPath();
+  ctx.arc(rig.pivotX, rig.pivotY, Math.max(2.4, rig.pivotRadius * 0.24), 0, Math.PI * 2);
+  ctx.fillStyle = PAPER;
+  ctx.fill();
+}
+
+function drawPortal(ctx: Ctx, p: RuntimePortal, paired: boolean, cooling: boolean, state: PhysicsRenderState): void {
+  const turn = state.reducedMotion ? 0 : state.now * 0.0042 * (p.slot === 0 ? 1 : -1);
+  const color = p.pairId === 0 ? '#e0368c' : '#b13be0';
+  ctx.save();
+  ctx.translate(p.x, p.y);
+  ctx.rotate(turn);
+  ctx.globalAlpha = cooling ? 0.5 : 1;
+  ctx.strokeStyle = color;
+  ctx.lineCap = 'round';
+  ctx.lineWidth = 4.2;
+  if (!paired) ctx.setLineDash([5, 7]);
+  ctx.beginPath();
+  // Một nét xoắn liền tay, giống cách trẻ con vẽ lốc xoáy.
+  const turns = 2.6;
+  const steps = 56;
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const a = t * turns * Math.PI * 2;
+    const r = 2 + t * p.radius * 1.08 + Math.sin(a * 3 + turn * 2) * 0.7;
+    if (i === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+    else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+  }
+  ctx.stroke();
+  ctx.restore();
+  if (!paired) note(ctx, 'cần 2 cổng', p.x, p.y - p.radius - 14, 15, color, 'center');
+}
+
+function drawStar(ctx: Ctx, x: number, y: number, r: number, rot: number, fill: string | null): void {
+  ctx.save();
+  ctx.translate(x, y);
   ctx.rotate(rot);
   ctx.beginPath();
   for (let i = 0; i < 10; i++) {
-    const r = i % 2 === 0 ? outerR : innerR;
-    const ang = (i * Math.PI) / 5 - Math.PI / 2;
-    if (i === 0) ctx.moveTo(Math.cos(ang) * r, Math.sin(ang) * r);
-    else ctx.lineTo(Math.cos(ang) * r, Math.sin(ang) * r);
+    const rr = i % 2 === 0 ? r : r * 0.46;
+    const a = (i * Math.PI) / 5 - Math.PI / 2;
+    if (i === 0) ctx.moveTo(Math.cos(a) * rr, Math.sin(a) * rr);
+    else ctx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr);
   }
   ctx.closePath();
-  ctx.fillStyle = '#facc15';
-  ctx.fill();
-  ctx.strokeStyle = '#fef9c3';
-  ctx.lineWidth = 2;
+  if (fill) {
+    ctx.fillStyle = fill;
+    ctx.fill();
+  }
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 1.6;
+  ctx.lineJoin = 'round';
   ctx.stroke();
   ctx.restore();
 }
 
-function drawPortalCanvas(
-  ctx: CanvasRenderingContext2D,
-  portal: RuntimePortal,
-  isPaired: boolean,
-  coolingDown: boolean,
-  now: number,
-  reducedMotion: boolean
-): void {
-  const colorMain = portal.pairId === 0 ? '#ec4899' : '#e879f9';
-  const colorSoft = portal.pairId === 0 ? 'rgba(236, 72, 153, 0.24)' : 'rgba(232, 121, 249, 0.24)';
-  const pairLabel = !isPaired ? '?' : portal.pairId === 0 ? 'A' : 'B';
-  const spin = reducedMotion ? 0 : now * 0.004 * (portal.pairId === 0 ? 1 : -1);
+function drawGoal(ctx: Ctx, state: PhysicsRenderState, boil: number): void {
+  const goal = state.goalZone;
+  if (!goal) return;
+  const { x, y, radius } = goal;
+  const piece = state.scene?.goal;
+  const breath = state.reducedMotion ? 1 : 1 + Math.sin(state.now * 0.0045) * 0.05;
+  if (piece) drawPiece(ctx, piece, x, y, 0, breath, breath);
+  else {
+    roughCircle(ctx, x, y, radius * breath, boil, 1.4);
+    ctx.fillStyle = '#1f9d4d';
+    ctx.fill();
+  }
 
-  ctx.save();
-  ctx.globalAlpha = coolingDown ? 0.55 : 1;
-
-  // Vòng hào quang ngoài
-  ctx.beginPath();
-  ctx.arc(portal.x, portal.y, portal.radius, 0, Math.PI * 2);
-  ctx.fillStyle = colorSoft;
-  ctx.fill();
-  ctx.strokeStyle = colorMain;
-  ctx.lineWidth = isPaired ? 3 : 2;
-  if (!isPaired) ctx.setLineDash([5, 4]);
+  // Lá cờ cắm giữa vạch đích.
+  const poleTop = y - radius - 26;
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 3;
+  ctx.lineCap = 'round';
+  roughLine(ctx, x, y + radius * 0.35, x, poleTop, 3 + boil * 0.7, 0.6);
   ctx.stroke();
-  ctx.setLineDash([]);
-
-  // Vòng xoáy bên trong
-  ctx.save();
-  ctx.translate(portal.x, portal.y);
-  ctx.rotate(spin);
-  ctx.strokeStyle = '#fdf2f8';
-  ctx.lineWidth = 2;
-  for (let i = 0; i < 2; i++) {
-    ctx.beginPath();
-    ctx.arc(0, 0, portal.radius * 0.68, i * Math.PI, i * Math.PI + Math.PI * 0.58);
-    ctx.stroke();
-  }
-  ctx.restore();
-
-  // Nhãn cặp cổng
-  ctx.fillStyle = '#fdf2f8';
-  ctx.font = '700 12px "JetBrains Mono", monospace';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(pairLabel, portal.x, portal.y + 0.5);
-  ctx.restore();
-}
-
-function drawSeesawOrHinge(ctx: CanvasRenderingContext2D, rig: SeesawRig): void {
-  const verts = rig.bar.vertices;
-  const isHinge = rig.kind === 'hinge';
-  ctx.save();
+  const wave = state.reducedMotion ? 0 : Math.sin(state.now * (state.won ? 0.02 : 0.007));
   ctx.beginPath();
-  ctx.moveTo(verts[0].x, verts[0].y);
-  for (let i = 1; i < verts.length; i++) {
-    ctx.lineTo(verts[i].x, verts[i].y);
-  }
+  ctx.moveTo(x, poleTop + 1);
+  ctx.quadraticCurveTo(x + 13, poleTop + 2 + wave * 3, x + 27, poleTop + 9 + wave * 2);
+  ctx.quadraticCurveTo(x + 13, poleTop + 12 + wave * 3, x, poleTop + 19);
   ctx.closePath();
-  ctx.fillStyle = isHinge ? 'rgba(30, 41, 59, 0.96)' : 'rgba(51, 65, 85, 0.96)';
+  ctx.fillStyle = state.won ? '#f5c518' : '#e8452c';
   ctx.fill();
-  ctx.strokeStyle = isHinge ? '#f59e0b' : '#a3e635';
-  ctx.lineWidth = 2.2;
-  ctx.stroke();
-
-  // Cung mũi tên nhỏ báo hiệu Cửa Xoay / Con Lắc lệch tâm
-  if (isHinge) {
-    ctx.strokeStyle = 'rgba(251, 191, 36, 0.72)';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.arc(rig.pivotX, rig.pivotY, rig.pivotRadius + 6, -Math.PI * 0.15, Math.PI * 0.65);
-    ctx.stroke();
-  }
-
-  // Chốt bản lề tím cố định
-  ctx.beginPath();
-  ctx.arc(rig.pivotX, rig.pivotY, rig.pivotRadius * 0.72, 0, Math.PI * 2);
-  ctx.fillStyle = '#9333ea';
-  ctx.fill();
-  ctx.strokeStyle = isHinge ? '#fef3c7' : '#f3e8ff';
   ctx.lineWidth = 2;
   ctx.stroke();
-
-  ctx.beginPath();
-  ctx.arc(rig.pivotX, rig.pivotY, 3.2, 0, Math.PI * 2);
-  ctx.fillStyle = '#f8fafc';
-  ctx.fill();
-  ctx.restore();
 }
+
+function drawStain(ctx: Ctx, s: InkStain): void {
+  ctx.beginPath();
+  const lobes = 11;
+  for (let i = 0; i <= lobes; i++) {
+    const a = (i / lobes) * Math.PI * 2;
+    const r = s.size * (0.62 + noise(s.seed + (i % lobes)) * 0.6);
+    const px = s.x + Math.cos(a) * r;
+    const py = s.y + Math.sin(a) * r;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.quadraticCurveTo(s.x + Math.cos(a - 0.28) * r * 0.9, s.y + Math.sin(a - 0.28) * r * 0.9, px, py);
+  }
+  ctx.fill();
+  for (let i = 0; i < 6; i++) {
+    const a = noise(s.seed + 40 + i) * Math.PI * 2;
+    const d = s.size * (1.25 + noise(s.seed + 60 + i) * 1.3);
+    ctx.beginPath();
+    ctx.arc(s.x + Math.cos(a) * d, s.y + Math.sin(a) * d, 1.2 + noise(s.seed + 80 + i) * 3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+/* ---------- Bóng kỷ lục ---------- */
 
 function sampleGhostAt(
   frames: GhostFrame[],
@@ -170,523 +437,236 @@ function sampleGhostAt(
   return out;
 }
 
-function renderGhostOverlay(
-  ctx: CanvasRenderingContext2D,
-  frames: GhostFrame[],
-  elapsedSec: number,
-  tag: string,
-  colorStroke: string,
-  colorFill: string,
-  textColor: string
-): void {
-  const s = sampleGhostAt(frames, elapsedSec);
+/** Bóng kỷ lục là nét bút chì phác, để không lẫn với mực thật. */
+function drawGhost(ctx: Ctx, frames: GhostFrame[], t: number, tag: string, color: string, boil: number): void {
+  const s = sampleGhostAt(frames, t);
   if (!s) return;
-
   ctx.save();
-  ctx.globalAlpha = 0.48;
+  ctx.globalAlpha = 0.62;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.8;
+  ctx.lineCap = 'round';
   if (s.w1x !== undefined && s.w2x !== undefined) {
-    ctx.strokeStyle = colorStroke;
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.moveTo(s.w1x, s.w1y ?? s.y);
-    ctx.lineTo(s.x, s.y);
-    ctx.lineTo(s.w2x, s.w2y ?? s.y);
-    ctx.stroke();
-
-    ctx.fillStyle = colorFill;
-    ctx.lineWidth = 2.5;
-    for (const [wx, wy] of [
-      [s.w1x, s.w1y ?? s.y],
-      [s.w2x, s.w2y ?? s.y]
+    const w1y = s.w1y ?? s.y;
+    const w2y = s.w2y ?? s.y;
+    for (const [x1, y1, x2, y2] of [
+      [s.w1x, w1y, s.x, s.y - 10],
+      [s.x, s.y - 10, s.w2x, w2y]
     ]) {
-      ctx.beginPath();
-      ctx.arc(wx, wy, 18, 0, Math.PI * 2);
-      ctx.fill();
+      roughLine(ctx, x1, y1, x2, y2, boil + x1 * 0.001, 1);
       ctx.stroke();
     }
+    roughCircle(ctx, s.w1x, w1y, 17, boil, 1);
+    ctx.stroke();
+    roughCircle(ctx, s.w2x, w2y, 17, boil + 5, 1);
+    ctx.stroke();
   } else {
-    ctx.fillStyle = colorFill;
-    ctx.strokeStyle = colorStroke;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(s.x, s.y, BALL_RADIUS, 0, Math.PI * 2);
-    ctx.fill();
+    roughCircle(ctx, s.x, s.y, BALL_RADIUS, boil, 1.1);
     ctx.stroke();
-
-    ctx.beginPath();
-    ctx.moveTo(s.x, s.y);
-    ctx.lineTo(
-      s.x + Math.cos(s.angle) * (BALL_RADIUS - 3),
-      s.y + Math.sin(s.angle) * (BALL_RADIUS - 3)
-    );
+    roughCircle(ctx, s.x, s.y, BALL_RADIUS - 2, boil + 11, 1.4);
     ctx.stroke();
   }
-
-  ctx.globalAlpha = 0.85;
-  ctx.fillStyle = textColor;
-  ctx.font = '700 10px "JetBrains Mono", monospace';
-  ctx.textAlign = 'center';
-  ctx.fillText(tag, s.x, s.y - 22);
+  ctx.globalAlpha = 0.9;
+  note(ctx, tag, s.x, s.y - 34, 15, color, 'center');
   ctx.restore();
 }
 
-function renderVehicle(ctx: CanvasRenderingContext2D, rig: VehicleRig): void {
-  const { chassis, wheels, axles, wheelRadii } = rig;
-  const parts = chassis.parts.length > 1 ? chassis.parts.slice(1) : [chassis];
-  ctx.save();
-  for (const part of parts) {
-    const verts = part.vertices;
-    ctx.beginPath();
-    ctx.moveTo(verts[0].x, verts[0].y);
-    for (let i = 1; i < verts.length; i++) ctx.lineTo(verts[i].x, verts[i].y);
-    ctx.closePath();
-    ctx.fillStyle = 'rgba(30, 41, 59, 0.94)';
-    ctx.fill();
-    ctx.strokeStyle = '#c084fc';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-  }
+/* ---------- Ghi chú bên lề ---------- */
 
-  for (let i = 0; i < 2; i++) {
-    const axle = axles[i];
-    const wheel = wheels[i];
-    const anchor = Matter.Constraint.pointAWorld(axle);
-    ctx.strokeStyle = '#38bdf8';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(anchor.x, anchor.y);
-    ctx.lineTo(wheel.position.x, wheel.position.y);
-    ctx.stroke();
-  }
-
-  for (let i = 0; i < 2; i++) {
-    const wheel = wheels[i];
-    const r = wheelRadii[i];
-    ctx.save();
-    ctx.translate(wheel.position.x, wheel.position.y);
-    ctx.rotate(wheel.angle);
-
-    const grad = ctx.createRadialGradient(-r * 0.25, -r * 0.25, 2, 0, 0, r);
-    grad.addColorStop(0, '#d8b4fe');
-    grad.addColorStop(0.55, '#9333ea');
-    grad.addColorStop(1, '#581c87');
-
-    ctx.beginPath();
-    ctx.arc(0, 0, r, 0, Math.PI * 2);
-    ctx.fillStyle = grad;
-    ctx.fill();
-    ctx.strokeStyle = '#f3e8ff';
-    ctx.lineWidth = 2.4;
-    ctx.stroke();
-
-    ctx.strokeStyle = 'rgba(243, 232, 255, 0.85)';
-    ctx.lineWidth = 2;
-    for (let s = 0; s < 5; s++) {
-      const ang = (s * Math.PI * 2) / 5;
-      ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.lineTo(Math.cos(ang) * (r - 3), Math.sin(ang) * (r - 3));
-      ctx.stroke();
-    }
-
-    ctx.beginPath();
-    ctx.arc(0, 0, Math.max(3.5, r * 0.22), 0, Math.PI * 2);
-    ctx.fillStyle = '#38bdf8';
-    ctx.fill();
-    ctx.restore();
-  }
-  ctx.restore();
+function formatSec(sec: number): string {
+  return sec.toFixed(1).replace('.', ',');
 }
 
-function drawCanvasHint(
-  ctx: CanvasRenderingContext2D,
-  canvasW: number,
-  cx: number,
-  cy: number,
-  text: string
-): void {
-  ctx.save();
-  ctx.font = '600 12px "Space Grotesk", sans-serif';
-  const textW = typeof ctx.measureText === 'function' ? ctx.measureText(text).width : text.length * 7;
-  const bw = textW + 20;
-  const bh = 26;
-  const x = Math.max(12, Math.min(canvasW - bw - 12, cx - bw * 0.5));
-  const y = Math.max(12, cy - bh * 0.5);
-  const r = 13;
-
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
-  ctx.strokeStyle = 'rgba(56, 189, 248, 0.65)';
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.lineTo(x + bw - r, y);
-  ctx.arc(x + bw - r, y + r, r, -Math.PI / 2, Math.PI / 2);
-  ctx.lineTo(x + r, y + bh);
-  ctx.arc(x + r, y + r, r, Math.PI / 2, (Math.PI * 3) / 2);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
-
-  ctx.fillStyle = '#e0f2fe';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(text, x + bw * 0.5, y + bh * 0.5 + 0.5);
-  ctx.restore();
-}
-
-function drawSpeedrunHud(ctx: CanvasRenderingContext2D, state: PhysicsRenderState): void {
-  const { width: w } = state;
-  const label = `${state.runElapsedSec.toFixed(1)}s`;
-  let deltaText = '';
-  let deltaColor = '#94a3b8';
-
+function drawMarginNotes(ctx: Ctx, state: PhysicsRenderState, boil: number): void {
+  const k = state.hudScale;
+  const w = state.width / k;
+  const left = k > 1 ? 34 : 22;
   const compareSec = state.challengeGhost ? state.challengeGhost.timeSec : state.bestRecordSec;
-  if (state.won) {
-    if (state.winDeltaSec !== null) {
-      deltaText =
-        state.winDeltaSec <= 0
-          ? `${state.winDeltaSec.toFixed(2)}s`
-          : `+${state.winDeltaSec.toFixed(2)}s`;
-      deltaColor = state.winDeltaSec <= 0 ? '#4ade80' : '#fb923c';
-    }
-  } else if (compareSec !== null && compareSec > 0 && state.runElapsedSec > 0.2) {
-    const diff = state.runElapsedSec - compareSec;
-    deltaText = diff > 0 ? `+${diff.toFixed(1)}s` : `-${(-diff).toFixed(1)}s`;
-    deltaColor = diff > 0 ? '#fb923c' : '#4ade80';
-  }
-
-  const boxW = deltaText ? 128 : 74;
-  const boxH = 28;
-  const x = w - 72 - boxW;
-  const y = 20;
-  const r = 14;
   ctx.save();
-  ctx.fillStyle = state.won ? 'rgba(21, 128, 61, 0.9)' : 'rgba(15, 23, 42, 0.82)';
-  ctx.strokeStyle = state.won ? 'rgba(134, 239, 172, 0.75)' : 'rgba(148, 163, 184, 0.35)';
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.lineTo(x + boxW - r, y);
-  ctx.arc(x + boxW - r, y + r, r, -Math.PI / 2, Math.PI / 2);
-  ctx.lineTo(x + r, y + boxH);
-  ctx.arc(x + r, y + r, r, Math.PI / 2, (Math.PI * 3) / 2);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
-
-  ctx.font = '600 12px "JetBrains Mono", monospace';
-  ctx.textBaseline = 'middle';
-  if (deltaText) {
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#f8fafc';
-    ctx.fillText(label, x + 12, y + boxH * 0.5 + 0.5);
-    ctx.textAlign = 'right';
-    ctx.fillStyle = deltaColor;
-    ctx.fillText(deltaText, x + boxW - 10, y + boxH * 0.5 + 0.5);
-  } else {
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#f8fafc';
-    ctx.fillText(label, x + boxW * 0.5, y + boxH * 0.5 + 0.5);
+  ctx.scale(k, k);
+  note(ctx, `${formatSec(state.runElapsedSec)} giây`, w - left, 30, 27, INK, 'right');
+  if (compareSec !== null && compareSec > 0 && !state.won) {
+    note(ctx, `kỷ lục ${formatSec(compareSec)}`, w - left, 54, 17, PENCIL, 'right');
   }
 
-  const liveStars = state.usedDropAssist
-    ? 1
-    : state.hazardHitsThisRun === 0
-      ? 3
-      : state.hazardHitsThisRun <= 2
-        ? 2
-        : 1;
-  ctx.font = '700 11px "JetBrains Mono", monospace';
-  ctx.textAlign = 'right';
-  ctx.fillStyle = '#facc15';
-  ctx.fillText('★'.repeat(liveStars) + '☆'.repeat(3 - liveStars), x + boxW - 18, y + boxH + 12);
-
-  ctx.beginPath();
-  ctx.arc(x + boxW - 7, y + boxH + 11, 4, 0, Math.PI * 2);
-  ctx.fillStyle = state.airJumpsLeft > 0 ? '#38bdf8' : 'rgba(148, 163, 184, 0.35)';
-  ctx.fill();
-
-  // Góc trên trái: Campaign HUD, Live Ghost Delta, Sao Vàng & Nitro (chừa rộng cho .live-ar-pill trên mobile 360px)
-  let leftY = state.liveArActive ? 114 : 16;
-
+  let y = 30;
   if (state.campaignHud) {
-    const ch = state.campaignHud;
-    const totalNow = ch.elapsedTotalSec + state.runElapsedSec;
-    const text = `CD ${ch.levelIndex + 1}/${ch.totalLevels} • ${totalNow.toFixed(1)}s • ★${ch.starsEarned}`;
-    const cw = Math.max(158, (typeof ctx.measureText === 'function' ? ctx.measureText(text).width : text.length * 7) + 18);
-    ctx.fillStyle = 'rgba(30, 27, 75, 0.88)';
-    ctx.strokeStyle = 'rgba(167, 139, 250, 0.85)';
-    ctx.lineWidth = 1.5;
-    ctx.fillRect(14, leftY, cw, 23);
-    ctx.strokeRect(14, leftY, cw, 23);
-    ctx.fillStyle = '#ede9fe';
-    ctx.font = '700 11px "JetBrains Mono", monospace';
-    ctx.textAlign = 'center';
-    ctx.fillText(text, 14 + cw * 0.5, leftY + 12);
-    leftY += 29;
-  }
-
-  // Live Ghost Delta so khoảng cách tới đích với Ghost đang chạy
-  const refGhostFrames =
-    state.ghostEnabled && state.goalZone
-      ? state.challengeGhost?.frames ?? state.bestGhost
-      : null;
-  if (refGhostFrames && refGhostFrames.length >= 2 && state.goalZone && !state.won) {
-    const playerPos = state.vehicleRig ? state.vehicleRig.chassis.position : state.player?.position;
-    const ghostPos = sampleGhostAt(refGhostFrames, state.runElapsedSec);
-    if (playerPos && ghostPos) {
-      const pDist = Math.hypot(state.goalZone.x - playerPos.x, state.goalZone.y - playerPos.y);
-      const gDist = Math.hypot(state.goalZone.x - ghostPos.x, state.goalZone.y - ghostPos.y);
-      const leadPx = gDist - pDist;
-      const gText =
-        leadPx >= 8
-          ? `▲ +${Math.round(leadPx)}px`
-          : leadPx <= -8
-            ? `▼ ${Math.round(leadPx)}px`
-            : '● NGANG GHOST';
-      const gColor = leadPx >= 8 ? '#4ade80' : leadPx <= -8 ? '#fb923c' : '#bae6fd';
-      const gw = 112;
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
-      ctx.strokeStyle = state.challengeGhost ? 'rgba(244, 114, 182, 0.72)' : 'rgba(56, 189, 248, 0.55)';
-      ctx.lineWidth = 1.4;
-      ctx.fillRect(14, leftY, gw, 22);
-      ctx.strokeRect(14, leftY, gw, 22);
-      ctx.fillStyle = gColor;
-      ctx.font = '700 10px "JetBrains Mono", monospace';
-      ctx.textAlign = 'center';
-      ctx.fillText(gText, 14 + gw * 0.5, leftY + 11.5);
-      leftY += 27;
-    }
+    const c = state.campaignHud;
+    note(ctx, `Trang ${c.levelIndex + 1}/${c.totalLevels}, tổng ${formatSec(c.elapsedTotalSec + state.runElapsedSec)} giây`, left, y, 18, PENCIL, 'left');
+    y += 28;
   }
 
   if (state.starZones.length > 0) {
-    const collected = state.starZones.filter((s) => s.collected).length;
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
-    ctx.strokeStyle =
-      collected === state.starZones.length ? 'rgba(250, 204, 21, 0.85)' : 'rgba(148, 163, 184, 0.35)';
-    ctx.lineWidth = 1.5;
-    ctx.fillRect(14, leftY, 82, 24);
-    ctx.strokeRect(14, leftY, 82, 24);
-    ctx.fillStyle = '#fde047';
-    ctx.font = '700 12px "JetBrains Mono", monospace';
-    ctx.textAlign = 'center';
-    ctx.fillText(`★ ${collected}/${state.starZones.length}`, 55, leftY + 13);
-    leftY += 30;
+    state.starZones.forEach((st, i) => {
+      drawStar(ctx, left + 12 + i * 29, y, 11, jitter(i + 3, 0.2), st.collected ? '#f7c815' : null);
+    });
+    y += 30;
   }
 
   if (state.vehicleRig) {
-    const nw = 114;
-    const nh = 22;
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
-    ctx.strokeStyle = 'rgba(249, 115, 22, 0.55)';
-    ctx.lineWidth = 1.5;
-    ctx.fillRect(14, leftY, nw, nh);
-    ctx.strokeRect(14, leftY, nw, nh);
-
-    const fillW = Math.round(((nw - 6) * Math.max(0, Math.min(100, state.nitro))) / 100);
-    if (fillW > 0) {
-      const g = ctx.createLinearGradient(17, 0, 14 + nw - 3, 0);
-      g.addColorStop(0, '#f97316');
-      g.addColorStop(1, '#38bdf8');
-      ctx.fillStyle = g;
-      ctx.fillRect(17, leftY + 3, fillW, nh - 6);
+    // Ống mực tăng tốc: vơi dần khi giữ Shift, đầy lại khi nhào lộn hoặc ăn sao.
+    const tw = 96;
+    const level = Math.max(0, Math.min(100, state.nitro)) / 100;
+    ctx.fillStyle = '#12b3cf';
+    ctx.fillRect(left + 3, y - 5, (tw - 6) * level, 10);
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.8;
+    ctx.lineCap = 'round';
+    for (const [x1, y1, x2, y2] of [
+      [left, y - 8, left + tw, y - 8],
+      [left + tw, y - 8, left + tw, y + 8],
+      [left + tw, y + 8, left, y + 8],
+      [left, y + 8, left, y - 8]
+    ]) {
+      roughLine(ctx, x1, y1, x2, y2, boil * 0.4 + x1 + y2, 0.7);
+      ctx.stroke();
     }
-
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = '700 10px "JetBrains Mono", monospace';
-    ctx.textAlign = 'center';
-    ctx.fillText(`NITRO ${Math.round(state.nitro)}%`, 14 + nw * 0.5, leftY + nh * 0.5 + 0.5);
+    note(ctx, 'Shift', left + tw + 10, y, 16, PENCIL, 'left');
+    y += 30;
   }
 
+  const ghost = state.ghostEnabled && state.goalZone ? state.challengeGhost?.frames ?? state.bestGhost : null;
+  if (ghost && ghost.length >= 2 && state.goalZone && !state.won && state.runElapsedSec > 0.6) {
+    const me = state.vehicleRig ? state.vehicleRig.chassis.position : state.player?.position;
+    const other = sampleGhostAt(ghost, state.runElapsedSec);
+    if (me && other) {
+      const lead =
+        Math.hypot(state.goalZone.x - other.x, state.goalZone.y - other.y) -
+        Math.hypot(state.goalZone.x - me.x, state.goalZone.y - me.y);
+      if (Math.abs(lead) > 24) {
+        note(ctx, lead > 0 ? 'đang dẫn trước' : 'đang bị bỏ lại', left, y, 18, lead > 0 ? '#1c8a45' : '#c9481f', 'left');
+      }
+    }
+  }
   ctx.restore();
 }
 
-function drawGravityCompass(ctx: CanvasRenderingContext2D, cx: number, cy: number, tiltDeg: number): void {
-  const rad = (tiltDeg * Math.PI) / 180;
-  ctx.save();
-  ctx.translate(cx, cy);
-  ctx.beginPath();
-  ctx.arc(0, 0, 22, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-
-  ctx.rotate(-rad);
-  ctx.strokeStyle = '#38bdf8';
-  ctx.lineWidth = 2.5;
-  ctx.beginPath();
-  ctx.moveTo(0, -11);
-  ctx.lineTo(0, 11);
-  ctx.lineTo(-5, 5);
-  ctx.moveTo(0, 11);
-  ctx.lineTo(5, 5);
-  ctx.stroke();
-  ctx.restore();
+/** Mũi tên nhỏ chạy dọc nét tăng tốc, cho biết sẽ bị đẩy về phía nào. */
+function drawTurboFlow(ctx: Ctx, body: Matter.Body, now: number, still: boolean): void {
+  const angle = body.angle;
+  let ux = Math.cos(angle);
+  let uy = Math.sin(angle);
+  if (ux < 0) {
+    ux = -ux;
+    uy = -uy;
+  }
+  let min = Infinity;
+  let max = -Infinity;
+  for (const v of body.vertices) {
+    const d = (v.x - body.position.x) * ux + (v.y - body.position.y) * uy;
+    min = Math.min(min, d);
+    max = Math.max(max, d);
+  }
+  if (max - min < 30) return;
+  const phase = still ? 0 : (now * 0.06) % 26;
+  ctx.strokeStyle = 'rgba(255, 253, 246, 0.92)';
+  ctx.lineWidth = 2.4;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (let d = min + 8 + phase; d < max - 6; d += 26) {
+    const x = body.position.x + ux * d;
+    const y = body.position.y + uy * d;
+    ctx.beginPath();
+    ctx.moveTo(x - ux * 4 - uy * 4, y - uy * 4 + ux * 4);
+    ctx.lineTo(x + ux * 2, y + uy * 2);
+    ctx.lineTo(x - ux * 4 + uy * 4, y - uy * 4 - ux * 4);
+    ctx.stroke();
+  }
 }
 
-export function renderPhysicsScene(ctx: CanvasRenderingContext2D, state: PhysicsRenderState): void {
-  const { width: w, height: h, now, reducedMotion } = state;
+export function renderPhysicsScene(ctx: Ctx, state: PhysicsRenderState): void {
+  const { width: w, height: h, now, reducedMotion, scene } = state;
+  const boilStep = reducedMotion ? 0 : Math.floor(now / BOIL_MS);
+  const boil = boilStep % 7;
+  const open = Math.max(0, Math.min(1, (state.wake - 0.25) / 0.45));
   ctx.clearRect(0, 0, w, h);
 
   ctx.save();
   if (state.shakeStrength > 0.2 && !reducedMotion) {
-    ctx.translate(
-      (Math.random() - 0.5) * state.shakeStrength * 2,
-      (Math.random() - 0.5) * state.shakeStrength * 2
-    );
+    ctx.translate((Math.random() - 0.5) * state.shakeStrength * 1.6, (Math.random() - 0.5) * state.shakeStrength * 1.6);
   }
 
-  ctx.fillStyle = '#090d16';
-  ctx.fillRect(0, 0, w, h);
-  if (state.backgroundCanvas) {
-    ctx.save();
-    ctx.globalAlpha = state.liveArActive ? 0.34 : 0.22;
+  ctx.fillStyle = PAPER;
+  ctx.fillRect(-8, -8, w + 16, h + 16);
+  if (scene) {
+    ctx.drawImage(scene.paper, 0, 0, w, h);
+  } else if (state.backgroundCanvas) {
     ctx.drawImage(state.backgroundCanvas, 0, 0, w, h);
+  }
+
+  if (state.stains.length > 0) {
+    ctx.save();
+    ctx.globalAlpha = 0.42;
+    ctx.fillStyle = '#d9641a';
+    for (const s of state.stains) drawStain(ctx, s);
     ctx.restore();
   }
 
-  ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
-  ctx.lineWidth = 1;
-  for (let x = 0; x < w; x += 45) {
-    ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, h);
-    ctx.stroke();
+  if (scene) {
+    const frame = scene.inkFrames[boilStep % scene.inkFrames.length];
+    ctx.drawImage(frame, 0, 0, w, h);
   }
-  for (let y = 0; y < h; y += 45) {
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(w, y);
-    ctx.stroke();
-  }
+  if (state.liveInk) ctx.drawImage(state.liveInk, 0, 0, w, h);
 
   for (const body of state.staticBodies) {
-    if (body.label === 'ink:goal') continue;
-    const style = STATIC_BODY_STYLES[body.label] ?? DEFAULT_BODY_STYLE;
-    ctx.beginPath();
-    const verts = body.vertices;
-    ctx.moveTo(verts[0].x, verts[0].y);
-    for (let i = 1; i < verts.length; i++) ctx.lineTo(verts[i].x, verts[i].y);
-    ctx.closePath();
-    ctx.fillStyle = style.fill;
-    ctx.fill();
-    if (state.showDebugColliders) {
-      ctx.strokeStyle = style.stroke;
-      ctx.lineWidth = 1.5;
+    if (body.label === 'ink:turbo') drawTurboFlow(ctx, body, now, reducedMotion);
+    if (state.showDebugColliders && body.label !== 'ink:goal') {
+      ctx.beginPath();
+      body.vertices.forEach((v, i) => (i === 0 ? ctx.moveTo(v.x, v.y) : ctx.lineTo(v.x, v.y)));
+      ctx.closePath();
+      ctx.strokeStyle = '#ff3d7f';
+      ctx.lineWidth = 1.2;
       ctx.stroke();
     }
   }
 
-  // Vẽ Bập Bênh & Cửa Xoay bản lề
-  for (const rig of state.seesawRigs) {
-    drawSeesawOrHinge(ctx, rig);
-  }
-
-  // Vẽ Cổng Dịch Chuyển Hồng
   if (state.portals.length > 0) {
     const pairCounts = new Map<number, number>();
-    for (const p of state.portals) {
-      pairCounts.set(p.pairId, (pairCounts.get(p.pairId) ?? 0) + 1);
-    }
+    for (const p of state.portals) pairCounts.set(p.pairId, (pairCounts.get(p.pairId) ?? 0) + 1);
     const cooling = now < state.portalCooldownUntil;
-    for (const p of state.portals) {
-      drawPortalCanvas(ctx, p, (pairCounts.get(p.pairId) ?? 0) === 2, cooling, now, reducedMotion);
-    }
+    for (const p of state.portals) drawPortal(ctx, p, (pairCounts.get(p.pairId) ?? 0) === 2, cooling, state);
   }
 
-  // Vẽ Sao Vàng thu thập xoay lấp lánh
-  for (let sIdx = 0; sIdx < state.starZones.length; sIdx++) {
-    const st = state.starZones[sIdx];
-    if (st.collected) continue;
-    const pulse = reducedMotion ? 1 : 1 + Math.sin(now * 0.006 + sIdx) * 0.1;
-    const rot = reducedMotion ? 0 : Math.sin(now * 0.0025 + sIdx) * 0.25;
-    drawStarCanvas(ctx, st.x, st.y, st.radius * 0.85 * pulse, rot);
-  }
+  state.seesawRigs.forEach((rig, i) => drawBar(ctx, rig, scene?.bars[i]));
 
-  if (!state.vehicleRig) {
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(state.spawnPoint.x, state.spawnPoint.y, 18, 0, Math.PI * 2);
-    ctx.strokeStyle = 'rgba(249, 115, 22, 0.85)';
-    ctx.setLineDash([4, 4]);
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    ctx.restore();
-  }
+  state.starZones.forEach((st, i) => {
+    if (st.collected) return;
+    const bob = reducedMotion ? 0 : Math.sin(now * 0.0036 + i * 1.7) * 3.2;
+    const rot = reducedMotion ? 0 : Math.sin(now * 0.0024 + i) * 0.16;
+    const piece = scene?.stars[i];
+    if (piece) drawPiece(ctx, piece, st.x, st.y + bob, rot);
+    else drawStar(ctx, st.x, st.y + bob, st.radius, rot, '#f7c815');
+  });
 
-  if (state.goalZone) {
-    const pulse = reducedMotion ? 1 : 1 + Math.sin(now * 0.006) * 0.12;
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(state.goalZone.x, state.goalZone.y, state.goalZone.radius * pulse, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(34, 197, 94, 0.24)';
-    ctx.fill();
-    ctx.strokeStyle = '#4ade80';
-    ctx.lineWidth = 3;
-    ctx.stroke();
-    ctx.fillStyle = '#dcfce7';
-    ctx.font = '600 12px "Space Grotesk", sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('GOAL', state.goalZone.x, state.goalZone.y + 4);
-    ctx.restore();
-  }
-
-  if (!reducedMotion) {
-    const trailColor = state.vehicleRig ? '192, 132, 252' : '250, 204, 21';
-    for (let i = 1; i < state.trail.length; i++) {
-      const alpha = (i / state.trail.length) * 0.42;
-      ctx.strokeStyle = `rgba(${trailColor}, ${alpha})`;
-      ctx.lineWidth = (i / state.trail.length) * (state.vehicleRig ? 7 : 10);
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(state.trail[i - 1].x, state.trail[i - 1].y);
-      ctx.lineTo(state.trail[i].x, state.trail[i].y);
-      ctx.stroke();
-    }
-  }
+  drawGoal(ctx, state, boil);
 
   if (state.ghostEnabled) {
     if (state.bestGhost && state.bestGhost.length >= 2) {
-      renderGhostOverlay(
-        ctx,
-        state.bestGhost,
-        state.runElapsedSec,
-        'GHOST',
-        '#7dd3fc',
-        'rgba(56, 189, 248, 0.35)',
-        '#bae6fd'
-      );
+      drawGhost(ctx, state.bestGhost, state.runElapsedSec, 'kỷ lục', PENCIL, boil);
     }
     if (state.challengeGhost && state.challengeGhost.frames.length >= 2) {
-      renderGhostOverlay(
-        ctx,
-        state.challengeGhost.frames,
-        state.runElapsedSec,
-        state.challengeGhost.label || 'VS',
-        '#f472b6',
-        'rgba(244, 114, 182, 0.36)',
-        '#fbcfe8'
-      );
+      drawGhost(ctx, state.challengeGhost.frames, state.runElapsedSec, state.challengeGhost.label || 'đối thủ', '#c2417c', boil);
+    }
+  }
+
+  if (!reducedMotion && state.trail.length > 2) {
+    ctx.fillStyle = state.vehicleRig ? 'rgba(125, 120, 108, 0.5)' : 'rgba(224, 103, 26, 0.55)';
+    for (let i = 0; i < state.trail.length; i += 3) {
+      const k = i / state.trail.length;
+      ctx.beginPath();
+      ctx.arc(state.trail[i].x + jitter(i, 1.6), state.trail[i].y + jitter(i + 9, 1.6), 0.8 + k * 2.4, 0, Math.PI * 2);
+      ctx.fill();
     }
   }
 
   if (state.vehicleRig) {
-    renderVehicle(ctx, state.vehicleRig);
+    drawVehicle(ctx, state.vehicleRig, state, boil, open);
   } else if (state.player) {
-    const { x, y } = state.player.position;
-    const grad = ctx.createRadialGradient(x - 5, y - 5, 2, x, y, 16);
-    grad.addColorStop(0, '#fef08a');
-    grad.addColorStop(0.6, '#f59e0b');
-    grad.addColorStop(1, '#b45309');
-    ctx.beginPath();
-    ctx.arc(x, y, BALL_RADIUS, 0, Math.PI * 2);
-    ctx.fillStyle = grad;
-    ctx.fill();
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 2;
-    ctx.stroke();
+    const { position, velocity, angle } = state.player;
+    updateFeel(now, velocity.x, velocity.y);
+    // Lúc tỉnh dậy, Mực nhún một cái rồi mới lăn.
+    const hop = state.wake < 1 && !reducedMotion ? Math.sin(Math.max(0, state.wake - 0.55) * (Math.PI / 0.45)) * 13 : 0;
+    drawHero(ctx, scene?.hero ?? null, position.x, position.y - hop, BALL_RADIUS + 1.5, angle, heroMood(state, velocity.y), now, open, boil);
   }
 
   for (const p of state.particles) {
@@ -709,45 +689,20 @@ export function renderPhysicsScene(ctx: CanvasRenderingContext2D, state: Physics
   for (const ft of state.floatingTexts) {
     ctx.save();
     ctx.globalAlpha = Math.max(0, 1 - ft.life / ft.maxLife);
-    ctx.font = '700 13px "JetBrains Mono", monospace';
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#090d16';
-    ctx.fillText(ft.text, ft.x + 1, ft.y + 1);
-    ctx.fillStyle = ft.color;
-    ctx.fillText(ft.text, ft.x, ft.y);
-    ctx.restore();
-  }
-
-  if (!reducedMotion && now < state.arPulseUntil) {
-    const progress = 1 - (state.arPulseUntil - now) / 450;
-    const scanY = progress * h;
-    ctx.save();
-    const grad = ctx.createLinearGradient(0, scanY - 26, 0, scanY + 6);
-    grad.addColorStop(0, 'rgba(56, 189, 248, 0)');
-    grad.addColorStop(1, 'rgba(56, 189, 248, 0.35)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, scanY - 26, w, 32);
-    ctx.strokeStyle = 'rgba(125, 211, 252, 0.75)';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(0, scanY);
-    ctx.lineTo(w, scanY);
-    ctx.stroke();
+    note(ctx, ft.text, ft.x, ft.y, 21, ft.color, 'center');
     ctx.restore();
   }
 
   if (state.flippedSec > 0.75 && state.vehicleRig) {
     const pos = state.vehicleRig.chassis.position;
-    drawCanvasHint(ctx, w, pos.x, Math.max(54, pos.y - 46), 'Lật xe! Nhấn Space để bật dậy');
-  } else if (state.stuckSec > 3.5) {
+    note(ctx, 'Lật rồi! Bấm Space để bật dậy', Math.max(130, Math.min(w - 130, pos.x)), Math.max(54, pos.y - 58), 19, '#c9481f', 'center');
+  } else if (state.stuckSec > 3.5 && !state.won) {
     const pos = state.vehicleRig ? state.vehicleRig.chassis.position : state.player?.position;
     if (pos) {
-      drawCanvasHint(ctx, w, pos.x, Math.max(54, pos.y - 44), 'Bị kẹt? Nhấn R hoặc bật Live-AR vẽ cầu');
+      note(ctx, 'Kẹt à? Bấm R, hoặc vẽ thêm một cây cầu', Math.max(160, Math.min(w - 160, pos.x)), Math.max(54, pos.y - 48), 19, PENCIL, 'center');
     }
   }
-
   ctx.restore();
 
-  drawSpeedrunHud(ctx, state);
-  drawGravityCompass(ctx, w - 42, 42, state.tiltDeg);
+  drawMarginNotes(ctx, state, boil);
 }

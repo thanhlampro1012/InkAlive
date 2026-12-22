@@ -67,7 +67,7 @@ function clampInt(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, Math.round(val)));
 }
 
-function crc16Ccitt(bytes: Uint8Array, length: number): number {
+export function crc16Ccitt(bytes: Uint8Array, length: number): number {
   let crc = 0xffff;
   for (let i = 0; i < length; i++) {
     crc ^= bytes[i] << 8;
@@ -82,7 +82,7 @@ function crc16Ccitt(bytes: Uint8Array, length: number): number {
   return crc;
 }
 
-function bytesToBase64Url(bytes: Uint8Array): string {
+export function bytesToBase64Url(bytes: Uint8Array): string {
   let out = '';
   let i = 0;
   while (i < bytes.length) {
@@ -114,7 +114,7 @@ const B64_LOOKUP = (() => {
   return table;
 })();
 
-function base64UrlToBytes(input: string): Uint8Array | null {
+export function base64UrlToBytes(input: string): Uint8Array | null {
   // Loại bỏ khoảng trắng/xuống dòng khi copy qua ứng dụng chat
   const clean = input.replace(/\s+/g, '').replace(/=+$/g, '');
   if (clean.length === 0 || clean.length % 4 === 1) return null;

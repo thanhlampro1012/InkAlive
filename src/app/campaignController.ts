@@ -1,5 +1,5 @@
 /**
- * Bộ quản lý Chiến dịch 12 màn (3 Chapter, Huy chương Vàng/Bạc/Đồng) & Ghost Challenge (v6).
+ * Chơi liền cả quyển vở 12 trang (xếp loại Giỏi, Khá, Đạt) và lời thách đấu với bóng của bạn bè.
  */
 
 import {
@@ -179,8 +179,8 @@ export class CampaignController {
   }
 
   public formatMedalLabel(medal: CampaignMedal): string {
-    if (medal === 'gold') return 'Huy chương VÀNG';
-    if (medal === 'silver') return 'Huy chương BẠC';
-    return 'Huy chương ĐỒNG';
+    if (medal === 'gold') return 'Giỏi';
+    if (medal === 'silver') return 'Khá';
+    return 'Đạt';
   }
 }

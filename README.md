@@ -1,35 +1,49 @@
-# InkAlive v6 — Paper-to-Physics Computer Vision Game Studio
+# InkAlive
 
-Biến bản vẽ trên giấy A4 (hoặc vẽ trực tiếp trên màn hình) thành màn chơi vật lý 2D ngay trên trình duyệt — **100% offline PWA, Zero-Dependency Computer Vision (Web Worker), WebAudio, Level Codec v3, Ghost Challenge & QR Code ISO/IEC 18004** chỉ phụ thuộc duy nhất `matter-js`.
+Vẽ một con khủng long. Rồi trèo lên lưng nó mà chạy.
 
-> **Chơi trực tiếp (HTTPS — hỗ trợ Camera điện thoại & cài đặt PWA Offline):**
-> **https://thanhlampro1012.github.io/InkAlive/**
-> *(Trên điện thoại: mở link → nhấn "Thêm vào màn hình chính" để dùng cả khi không có mạng!)*
+![Khủng long vẽ tay, nhân vật Mực đang chạy trên lưng nó](public/og-card.png)
 
-## Quy ước 9 màu mực v6 (bút lông / bút bi màu / bút dạ quang trên giấy A4 trắng)
-- **Đen:** Tường cứng, cầu dốc, mặt sàn — khung xe Draw & Weld, thanh Bập Bênh hoặc Cửa Xoay
-- **Xanh dương:** Bệ lò xo bật nảy mạnh (pha theo pháp tuyến va chạm 360°)
-- **Cyan (Xanh ngọc):** Đường trượt tăng tốc **Turbo** ma sát siêu thấp kèm lực đẩy tiếp tuyến
-- **Đỏ:** Bẫy gai (chạm vào nổ & hồi sinh)
-- **Cam:** Điểm xuất phát của viên bi
-- **Vàng (hoặc bút dạ quang vàng):** **Sao Vàng thu thập** (tối đa 8 sao/màn, nạp +25% Nitro!)
-- **Xanh lá:** Vùng đích chiến thắng
-- **Tím:** **2 hình tròn tím** + khung đen = Xe ghép tự chạy (**Draw & Weld**); **1 hình tròn tím ở giữa thanh đen** = **Bập Bênh**; **1 hình tròn tím lệch đầu thanh đen** = **Cửa Xoay / Con Lắc / Cầu Sập bản lề**
-- **Hồng (`#ec4899`):** **Cổng dịch chuyển (Paper Portal Pair)** — vẽ theo cặp 2 chấm Hồng (tối đa 4 cổng / 2 cặp A & B) để dịch chuyển tức thì xuyên tường cho cả Viên bi và Xe ghép!
+**Chơi ngay:** https://thanhlampro1012.github.io/InkAlive/
 
-## Điểm mới nổi bật trong InkAlive v6
-- **Kiến trúc Production Hardening (Hướng B):**
-  - **Web Worker CV Pipeline (`src/vision/cvWorker.ts`, `cvWorkerClient.ts`):** Đưa toàn bộ quét CV & bám 4 góc Camera Live-AR ra khỏi main thread kèm transferable ArrayBuffer 0-copy và cơ chế latest-wins (`scanEpoch` chống race condition).
-  - **Modular Architecture:** Tách gọn monolith thành `src/app/` (`brushes`, `cameraController`, `campaignController`, `libraryController`), `src/game/` (`physicsTypes`, `vehicleBuilder`, `physicsRenderer`, `physicsWorld`, `soundEngine`, `vaultStore`), `src/vision/`, và `src/share/`.
-  - **54/54 kiểm thử tự động (12 test files):** Bao phủ CV 9 màu, Homography 3×3, Draw & Weld 4 chấm tím, Portal/Hinge physics, Codec v3, Ghost Challenge Codec, `CvWorkerClient`, X-Ray 9 màu & tờ in A4 sạch nhiễu.
-- **Gameplay v6 (Hướng C):**
-  - **Cổng dịch chuyển Hồng (Portal Pair A/B)** hoạt động mượt cho cả Ball & Compound Vehicle (dịch chuyển đồng bộ khung + 2 bánh + `resolvePlayerOverlap` + cooldown 450ms).
-  - **Cửa Xoay / Con Lắc / Cầu Sập (`ink:hinge`)** tách trực tiếp bằng tỉ lệ lệch tâm PCA (`pivotOffsetRatio >= 0.42`) — không cần thêm màu mực mới.
-  - **Chiến dịch 12 màn (3 Chapter) & Huy chương Vàng/Bạc/Đồng:** Theo dõi tổng thời gian & sao trên cả 12 màn (tự khóa sửa/thả bi để bảo toàn tính công bằng kỷ lục).
-  - **Đua Ghost Challenge (`G1_`):** Nén quỹ đạo Ghost < 820 ký tự, chia sẻ trực tiếp qua link `#level=...&ghost=...`, hiển thị **Live Ghost Delta HUD** và nút bật/tắt Ghost song song.
-- **Studio Pro & Chia sẻ Offline:** 9 màu mực (3×3 desktop, 9 nút gọn mobile 360px), 7 Quick Stamps (`+ Xe`, `+ Bập bênh`, `+ Cửa xoay`, `+ Cổng`, `+ Turbo`, `+ Lò xo`, `+ ★`), Lưới Snap 20px, Kính lúp 2.5×, Camera Auto-Shutter 0.8s, X-Ray 1-chạm, Theater Mode (`F`), Codec v3 (tương thích ngược v1/v2), Visual InkVault JSON/Undo và xuất tờ in A4 9 màu (1800×1200 PNG).
+Bạn vẽ trên màn hình, hoặc vẽ lên giấy thật rồi chụp lại. Bấm **Cho chạy** thì chính nét bút đó sống dậy: chấm cam mở mắt, chiếc xe bạn vẽ lăn bánh, thanh đen có chấm tím thành bập bênh.
 
-## Chạy nhanh & Kiểm thử
+## Chín cây bút
+
+| Bút | Thành gì |
+| --- | --- |
+| Đen | Mặt đất, tường, khung xe |
+| Xanh dương | Lò xo, chạm vào là nảy lên |
+| Xanh ngọc | Đường tăng tốc |
+| Đỏ | Gai, chạm vào là làm lại |
+| Cam | Mực, nhân vật của bạn |
+| Vàng | Sao để nhặt |
+| Xanh lá | Đích |
+| Tím | Hai chấm với khung đen là xe. Một chấm trên thanh đen là trục xoay |
+| Hồng | Hai chấm là một cặp cổng: vào bên này, ra bên kia |
+
+## Chơi thế nào
+
+- **A, D** hoặc mũi tên để chạy, **Space** để nhảy. Nhấn nhẹ nhảy thấp, giữ lâu nhảy cao, trên không nhảy thêm được một lần.
+- Lái xe thì giữ **Shift** để phóng. Nhào lộn trên không sẽ đầy lại bình.
+- **R** làm lại, **F** phóng to tờ giấy, **M** tắt tiếng, **Esc** quay về vẽ tiếp.
+- Trên điện thoại có nút bấm ngay dưới tờ giấy.
+
+Tới đích bạn được chấm điểm như bài kiểm tra, kèm lời phê của cô giáo.
+
+## Làm được gì nữa
+
+- **Vẽ trong lúc chạy.** Đang rơi thì vẽ vội một cây cầu, nó đỡ bạn thật.
+- **Chơi trên giấy thật.** Bật camera rồi đặt thêm cây bút, cái thước lên giấy để làm cầu.
+- **Quay lại thành phim** để gửi cho người khác xem.
+- **Gửi bản vẽ** bằng link hoặc mã QR, không cần tài khoản. Bạn cũng có thể gửi kèm kỷ lục của mình để thách đấu.
+- **In tờ giấy mẫu** khổ A4 để vẽ tay.
+- Mất mạng vẫn chơi được sau lần mở đầu tiên.
+
+Ảnh và bản vẽ chỉ nằm trên máy bạn. InkAlive không có máy chủ.
+
+## Chạy trên máy mình
+
 ```powershell
 npm.cmd install
 npm.cmd run dev
@@ -37,4 +51,6 @@ npm.cmd test
 npm.cmd run build
 ```
 
-Xem chi tiết kiến trúc kỹ thuật tại [`docs/PRD_AND_ARCHITECTURE.md`](docs/PRD_AND_ARCHITECTURE.md).
+Viết bằng TypeScript và Vite, phần vật lý dùng [Matter.js](https://brm.io/matter-js/). Phần đọc nét vẽ, nắn phẳng ảnh và tạo mã QR là mã tự viết trong thư mục `src/`. Cách hoạt động bên trong ghi ở [docs/PRD_AND_ARCHITECTURE.md](docs/PRD_AND_ARCHITECTURE.md).
+
+Phông chữ: Patrick Hand và Playwrite Việt Nam, giấy phép SIL OFL 1.1.

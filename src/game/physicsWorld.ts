@@ -13,6 +13,7 @@ import {
   normalizeAngle,
   type CampaignHudInfo,
   type FloatingText,
+  type InkStain,
   type GhostChallengeInfo,
   type Particle,
   type PhysicsCallbacks,
@@ -33,6 +34,7 @@ import {
   scaleVehicleSpec
 } from './vehicleBuilder';
 import { renderPhysicsScene } from './physicsRenderer';
+import { buildInkScene, type InkScene, type RectCut } from './inkScene';
 
 export type {
   CampaignHudInfo,
@@ -44,8 +46,24 @@ export type {
   WinRunSummary
 };
 
+/** Tốc độ chạy bình thường của Mực (px mỗi khung hình 60 Hz). */
+const RUN_SPEED = 5;
+
 export class InkPhysicsWorld {
   private readonly canvas: HTMLCanvasElement;
+  /** Kích thước thế giới vật lý, không đổi dù canvas được vẽ ở độ phân giải cao hơn */
+  private readonly worldW: number;
+  private readonly worldH: number;
+  private renderScale = 1;
+  private hudScale = 1;
+  private running = true;
+  private wakeStart = 0;
+  private wakeUntil = 0;
+  private scene: InkScene | null = null;
+  private stains: InkStain[] = [];
+  private liveInk: HTMLCanvasElement | null = null;
+  private lastHurtAt = -1e9;
+  private lastStarAt = -1e9;
   private readonly ctx: CanvasRenderingContext2D;
   private readonly engine: Matter.Engine;
   private readonly callbacks: PhysicsCallbacks;
@@ -70,7 +88,7 @@ export class InkPhysicsWorld {
   private goalMissingTicks = 0;
   private backgroundCanvas: HTMLCanvasElement | null = null;
 
-  private showDebugColliders = true;
+  private showDebugColliders = false;
   private controlsPaused = false;
   private reducedMotion = false;
   private won = false;
@@ -131,6 +149,8 @@ export class InkPhysicsWorld {
 
   constructor(canvas: HTMLCanvasElement, callbacks: PhysicsCallbacks) {
     this.canvas = canvas;
+    this.worldW = canvas.width;
+    this.worldH = canvas.height;
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Không khởi tạo được Canvas 2D cho sân chơi vật lý.');
     this.ctx = ctx;
@@ -147,7 +167,7 @@ export class InkPhysicsWorld {
     });
 
     this.handleKeyDown = (e: KeyboardEvent) => {
-      if (this.controlsPaused) return;
+      if (this.controlsPaused || !this.running) return;
       const target = e.target as HTMLElement | null;
       if (target && typeof target.closest === 'function') {
         if (target.closest('input, textarea, select, [contenteditable="true"]')) {
@@ -191,6 +211,7 @@ export class InkPhysicsWorld {
 
     this.handleKeyUp = (e: KeyboardEvent) => {
       this.keys.delete(e.code);
+      if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') this.cutJumpShort();
     };
 
     this.handleWindowBlur = () => {
@@ -229,8 +250,14 @@ export class InkPhysicsWorld {
 
       const rect = this.canvas.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
-      const x = ((e.clientX - rect.left) / rect.width) * this.canvas.width;
-      const y = ((e.clientY - rect.top) / rect.height) * this.canvas.height;
+      // offsetX/Y đã tính sẵn cả lúc tờ giấy bị nghiêng trên màn hình
+      const flat = this.canvas.clientWidth > 0 && Number.isFinite(e.offsetX);
+      const x = flat
+        ? (e.offsetX / this.canvas.clientWidth) * this.worldW
+        : ((e.clientX - rect.left) / rect.width) * this.worldW;
+      const y = flat
+        ? (e.offsetY / this.canvas.clientHeight) * this.worldH
+        : ((e.clientY - rect.top) / rect.height) * this.worldH;
       this.dropPlayerAt(x, y);
     };
 
@@ -268,7 +295,7 @@ export class InkPhysicsWorld {
           this.pendingBounce = { pushX, pushY, alignment };
           this.airJumpsLeft = 1;
           if (!this.reducedMotion) this.shakeStrength = Math.max(this.shakeStrength, 3.5);
-          this.emitBurst(pos.x, pos.y, '#38bdf8', 18);
+          this.emitBurst(pos.x, pos.y, '#2563eb', 18);
           this.callbacks.onBounce?.();
         } else if (other.label === 'ink:hazard') {
           const now = performance.now();
@@ -276,7 +303,10 @@ export class InkPhysicsWorld {
           this.pendingRespawn = true;
           this.hazardHitsThisRun++;
           if (!this.reducedMotion) this.shakeStrength = Math.max(this.shakeStrength, 6);
-          this.emitBurst(pos.x, pos.y, '#ef4444', 32);
+          this.emitBurst(pos.x, pos.y, '#e2661a', 26);
+          this.lastHurtAt = now;
+          this.stains.push({ x: pos.x, y: pos.y, seed: Math.random() * 1000, size: 15 + Math.random() * 9 });
+          if (this.stains.length > 14) this.stains.shift();
           this.callbacks.onHazardHit();
           return;
         } else if (other.label === 'ink:goal' && !this.won) {
@@ -316,7 +346,7 @@ export class InkPhysicsWorld {
               const intensity = Math.min(1, (spd - 2.5) / 9);
               this.callbacks.onImpact?.(intensity);
               if (spd > 5.5) {
-                this.emitBurst(playerPart.position.x, playerPart.position.y + 8, '#94a3b8', 5);
+                this.emitBurst(playerPart.position.x, playerPart.position.y + 8, '#7d786c', 5);
               }
             }
           }
@@ -468,8 +498,21 @@ export class InkPhysicsWorld {
         this.requestJump();
       }
     } else {
+      if (action === 'jump' && this.virtualControls.has('jump')) this.cutJumpShort();
       this.virtualControls.delete(action);
     }
+  }
+
+  /** Nhả nút sớm thì nhảy thấp, giữ lâu thì nhảy cao. */
+  private cutJumpShort(): void {
+    const body = this.player;
+    if (!body || this.lastBounceAt > this.lastJumpAt) return;
+    if (performance.now() - this.lastJumpAt > 260) return;
+    const up = this.getUpVector();
+    const rise = body.velocity.x * up.x + body.velocity.y * up.y;
+    if (rise <= 3.2) return;
+    const drop = rise * 0.5;
+    Matter.Body.setVelocity(body, { x: body.velocity.x - up.x * drop, y: body.velocity.y - up.y * drop });
   }
 
   private getRightVector(): Point2D {
@@ -519,7 +562,7 @@ export class InkPhysicsWorld {
           relAngle > 0 ? -0.25 : 0.25
         );
         const pos = this.vehicleRig.chassis.position;
-        this.emitBurst(pos.x, pos.y, '#38bdf8', 16);
+        this.emitBurst(pos.x, pos.y, '#7d786c', 14);
         this.callbacks.onFlip?.();
         return;
       }
@@ -544,14 +587,54 @@ export class InkPhysicsWorld {
         this.applyUpBoost(b, boost, 1);
       }
       const pos = this.vehicleRig.chassis.position;
-      this.emitBurst(pos.x, pos.y + 14, '#c084fc', 12);
+      this.emitBurst(pos.x, pos.y + 14, '#7d786c', 10);
       this.callbacks.onJump?.(isAirJump);
     } else if (this.player) {
       const boost = isAirJump ? 6.8 : 7.8;
       this.applyUpBoost(this.player, boost, 1);
-      this.emitBurst(this.player.position.x, this.player.position.y + 12, '#facc15', 10);
+      this.emitBurst(this.player.position.x, this.player.position.y + 12, '#e0671a', 8);
       this.callbacks.onJump?.(isAirJump);
     }
+  }
+
+  /** Vẽ nét hơn trên màn hình mật độ cao mà không đổi toạ độ vật lý. */
+  public setRenderScale(scale: number): void {
+    const next = Math.max(1, Math.min(2, Math.round(scale * 4) / 4));
+    if (next === this.renderScale) return;
+    this.renderScale = next;
+    this.canvas.width = Math.round(this.worldW * next);
+    this.canvas.height = Math.round(this.worldH * next);
+  }
+
+  /** Chữ ghi bên lề to lên khi tờ giấy hiện nhỏ, để vẫn đọc được trên điện thoại. */
+  public setDisplayWidth(cssPx: number): void {
+    this.hudScale = Math.max(1, Math.min(1.7, 620 / Math.max(1, cssPx)));
+  }
+
+  /** Dừng hẳn khi đang ở trang vẽ, để không tốn pin. */
+  public setRunning(running: boolean): void {
+    this.running = running;
+    this.lastFrame = null;
+    this.accumulatorMs = 0;
+    if (!running) {
+      this.keys.clear();
+      this.virtualControls.clear();
+    }
+  }
+
+  public isRunning(): boolean {
+    return this.running;
+  }
+
+  /** Bản vẽ mở mắt rồi mới bắt đầu chạy. */
+  public wake(durationMs = 900): void {
+    const now = performance.now();
+    this.wakeStart = now;
+    this.wakeUntil = now + (this.reducedMotion ? 250 : durationMs);
+  }
+
+  public setLiveInk(canvas: HTMLCanvasElement | null): void {
+    this.liveInk = canvas;
   }
 
   public setShowDebugColliders(show: boolean): void {
@@ -621,8 +704,8 @@ export class InkPhysicsWorld {
 
   private ensureBorders(): void {
     if (this.borderBodies.length > 0) return;
-    const w = this.canvas.width;
-    const h = this.canvas.height;
+    const w = this.worldW;
+    const h = this.worldH;
     const borderOpts: Matter.IChamferableBodyDefinition = {
       isStatic: true,
       restitution: 0.35,
@@ -642,7 +725,7 @@ export class InkPhysicsWorld {
     bodies: Matter.Body[];
     scaledGoal: InkZone | null;
   } {
-    return buildStaticBodiesFromScan(scan, this.canvas.width, this.canvas.height);
+    return buildStaticBodiesFromScan(scan, this.worldW, this.worldH);
   }
 
   private clearSeesaws(): void {
@@ -662,8 +745,8 @@ export class InkPhysicsWorld {
       seesaws,
       scanW,
       scanH,
-      this.canvas.width,
-      this.canvas.height
+      this.worldW,
+      this.worldH
     );
     for (const rig of rigs) {
       Matter.Composite.add(this.engine.world, [rig.bar, rig.pivot]);
@@ -672,8 +755,8 @@ export class InkPhysicsWorld {
   }
 
   private syncPortalsFromScan(scan: InkScanResult): void {
-    const scaleX = this.canvas.width / scan.width;
-    const scaleY = this.canvas.height / scan.height;
+    const scaleX = this.worldW / scan.width;
+    const scaleY = this.worldH / scan.height;
     const avgScale = (scaleX + scaleY) * 0.5;
     const seenByPair = new Map<number, number>();
     this.portals = (scan.portals ?? []).map((p) => {
@@ -719,8 +802,8 @@ export class InkPhysicsWorld {
       if (this.vehicleRig) {
         const halfSpanX = this.vehicleRig.wheelbase * 0.5 + Math.max(...this.vehicleRig.wheelRadii) + 6;
         const maxWheelR = Math.max(...this.vehicleRig.wheelRadii);
-        const targetX = Math.max(halfSpanX, Math.min(this.canvas.width - halfSpanX, exit.x));
-        const targetY = Math.max(maxWheelR + 24, Math.min(this.canvas.height - maxWheelR - 6, exit.y));
+        const targetX = Math.max(halfSpanX, Math.min(this.worldW - halfSpanX, exit.x));
+        const targetY = Math.max(maxWheelR + 24, Math.min(this.worldH - maxWheelR - 6, exit.y));
         const vdx = targetX - pos.x;
         const vdy = targetY - pos.y;
         for (const body of [
@@ -757,15 +840,15 @@ export class InkPhysicsWorld {
       this.portalCooldownUntil = now + 450;
       this.emitBurst(entry.x, entry.y, '#ec4899', 16);
       this.emitBurst(exit.x, exit.y, '#f9a8d4', 20);
-      this.addFloatingText(exit.x, exit.y - 20, 'WARP!', '#f472b6');
+      this.addFloatingText(exit.x, exit.y - 20, 'Vèo!', '#e0368c');
       this.callbacks.onPortalWarp?.();
       break;
     }
   }
 
   private syncStarsFromScan(scan: InkScanResult, preserveCollected: boolean): void {
-    const scaleX = this.canvas.width / scan.width;
-    const scaleY = this.canvas.height / scan.height;
+    const scaleX = this.worldW / scan.width;
+    const scaleY = this.worldH / scan.height;
     const avgScale = (scaleX + scaleY) * 0.5;
     const prev = this.starZones;
 
@@ -790,12 +873,12 @@ export class InkPhysicsWorld {
   private updateBackgroundSnapshot(sourceCanvas: HTMLCanvasElement): void {
     if (
       !this.backgroundCanvas ||
-      this.backgroundCanvas.width !== this.canvas.width ||
-      this.backgroundCanvas.height !== this.canvas.height
+      this.backgroundCanvas.width !== this.worldW ||
+      this.backgroundCanvas.height !== this.worldH
     ) {
       this.backgroundCanvas = document.createElement('canvas');
-      this.backgroundCanvas.width = this.canvas.width;
-      this.backgroundCanvas.height = this.canvas.height;
+      this.backgroundCanvas.width = this.worldW;
+      this.backgroundCanvas.height = this.worldH;
     }
     const bgCtx = this.backgroundCanvas.getContext('2d');
     if (bgCtx) {
@@ -805,7 +888,7 @@ export class InkPhysicsWorld {
   }
 
   private scaleVehicle(vehicle: DetectedVehicle, scanW: number, scanH: number): DetectedVehicle {
-    return scaleVehicleSpec(vehicle, scanW, scanH, this.canvas.width, this.canvas.height);
+    return scaleVehicleSpec(vehicle, scanW, scanH, this.worldW, this.worldH);
   }
 
   private clearActivePlayer(): void {
@@ -838,8 +921,8 @@ export class InkPhysicsWorld {
       borderBodies: this.borderBodies,
       won: this.won,
       upVector: this.getUpVector(),
-      canvasW: this.canvas.width,
-      canvasH: this.canvas.height
+      canvasW: this.worldW,
+      canvasH: this.worldH
     });
   }
 
@@ -878,8 +961,8 @@ export class InkPhysicsWorld {
     this.updateBackgroundSnapshot(sourceCanvas);
     this.ensureBorders();
 
-    const scaleX = this.canvas.width / scan.width;
-    const scaleY = this.canvas.height / scan.height;
+    const scaleX = this.worldW / scan.width;
+    const scaleY = this.worldH / scan.height;
 
     const { bodies, scaledGoal } = this.buildStaticBodiesFromScan(scan);
     this.staticBodies = bodies;
@@ -898,8 +981,67 @@ export class InkPhysicsWorld {
       x: scan.spawnPoint.x * scaleX,
       y: scan.spawnPoint.y * scaleY
     };
+    this.stains = [];
 
     this.respawnPlayer();
+    this.rebuildScene(scan);
+  }
+
+  /** Cắt bản vẽ thành từng mảnh mực khớp với các vật thể vừa dựng. */
+  private rebuildScene(scan: InkScanResult): void {
+    this.scene = null;
+    if (!this.backgroundCanvas) return;
+    const spec = this.preferredMode !== 'ball' ? this.scaledVehicleSpec : null;
+    const spawnZone = scan.zones.find((z) => z.role === 'spawn');
+    const sx = this.worldW / scan.width;
+    const sy = this.worldH / scan.height;
+    this.scene = buildInkScene(
+      this.backgroundCanvas,
+      {
+        vehicle:
+          spec && this.vehicleRig?.paperOrigin
+            ? {
+                chassis: spec.chassisRects.map(
+                  (r): RectCut => ({
+                    kind: 'rect',
+                    x: r.x,
+                    y: r.y,
+                    width: r.width,
+                    height: r.height,
+                    angle: r.angle ?? 0
+                  })
+                ),
+                wheels: spec.wheels.map((wheel) => ({
+                  kind: 'circle' as const,
+                  x: wheel.x,
+                  y: wheel.y,
+                  radius: wheel.radius
+                })),
+                origin: this.vehicleRig.paperOrigin
+              }
+            : null,
+        bars: (scan.seesaws ?? []).map((sw) => ({
+          bar: {
+            kind: 'rect' as const,
+            x: sw.cx * sx,
+            y: sw.cy * sy,
+            width: sw.length * sx,
+            height: sw.thickness * sy,
+            angle: sw.angle
+          },
+          pivot: { kind: 'circle' as const, x: sw.pivotX * sx, y: sw.pivotY * sy, radius: sw.pivotRadius * sx }
+        })),
+        stars: this.starZones.map((st) => ({ kind: 'circle' as const, x: st.x, y: st.y, radius: st.radius })),
+        portals: this.portals.map((p) => ({ kind: 'circle' as const, x: p.x, y: p.y, radius: p.radius })),
+        goal: this.goalZone
+          ? { kind: 'circle', x: this.goalZone.x, y: this.goalZone.y, radius: this.goalZone.radius }
+          : null,
+        hero: spawnZone
+          ? { kind: 'circle', x: spawnZone.x * sx, y: spawnZone.y * sy, radius: spawnZone.radius * sx }
+          : null
+      },
+      { frames: this.reducedMotion ? 1 : 3 }
+    );
   }
 
   /**
@@ -945,8 +1087,8 @@ export class InkPhysicsWorld {
     const hasExplicitSpawn = scan.zones.some((z) => z.role === 'spawn');
     if (hasExplicitSpawn) {
       this.spawnPoint = {
-        x: (scan.spawnPoint.x / scan.width) * this.canvas.width,
-        y: (scan.spawnPoint.y / scan.height) * this.canvas.height
+        x: (scan.spawnPoint.x / scan.width) * this.worldW,
+        y: (scan.spawnPoint.y / scan.height) * this.worldH
       };
     }
 
@@ -962,6 +1104,7 @@ export class InkPhysicsWorld {
     this.syncPortalsFromScan(scan);
 
     const nudgedPlayer = this.resolvePlayerOverlap();
+    this.rebuildScene(scan);
     this.arPulseUntil = performance.now() + 450;
     return {
       segmentCount: scan.segments.length,
@@ -1050,13 +1193,13 @@ export class InkPhysicsWorld {
         // Nếu bị đẩy sát biên canvas dẫn đến kẹp ngược vào trong GOAL -> đảo hướng đẩy về tâm sân chơi
         if (
           pushedX < marginX ||
-          pushedX > this.canvas.width - marginX ||
+          pushedX > this.worldW - marginX ||
           pushedY < marginY ||
-          pushedY > this.canvas.height - marginY
+          pushedY > this.worldH - marginY
         ) {
           const toCenterAng = Math.atan2(
-            this.canvas.height * 0.5 - this.goalZone.y,
-            this.canvas.width * 0.5 - this.goalZone.x
+            this.worldH * 0.5 - this.goalZone.y,
+            this.worldW * 0.5 - this.goalZone.x
           );
           pushedX = this.goalZone.x + Math.cos(toCenterAng) * minClear;
           pushedY = this.goalZone.y + Math.sin(toCenterAng) * minClear;
@@ -1097,8 +1240,8 @@ export class InkPhysicsWorld {
   private dropBallAt(x: number, y: number): void {
     this.clearActivePlayer();
     this.trail.length = 0;
-    const cx = Math.max(BALL_RADIUS + 4, Math.min(this.canvas.width - BALL_RADIUS - 4, x));
-    const cy = Math.max(BALL_RADIUS + 4, Math.min(this.canvas.height - BALL_RADIUS - 4, y));
+    const cx = Math.max(BALL_RADIUS + 4, Math.min(this.worldW - BALL_RADIUS - 4, x));
+    const cy = Math.max(BALL_RADIUS + 4, Math.min(this.worldH - BALL_RADIUS - 4, y));
 
     this.player = Matter.Bodies.circle(cx, cy, BALL_RADIUS, {
       restitution: 0.4,
@@ -1127,8 +1270,8 @@ export class InkPhysicsWorld {
       this.scaledVehicleSpec,
       targetX,
       targetY,
-      this.canvas.width,
-      this.canvas.height
+      this.worldW,
+      this.worldH
     );
     this.vehicleRig = rig;
     Matter.Composite.add(this.engine.world, [
@@ -1299,7 +1442,7 @@ export class InkPhysicsWorld {
           this.flipCount++;
           this.nitro = Math.min(100, this.nitro + 35);
           this.airborneRotAccum -= Math.sign(this.airborneRotAccum) * Math.PI * 1.65;
-          this.addFloatingText(chassis.position.x, chassis.position.y - 36, '+FLIP! +35% NITRO', '#facc15');
+          this.addFloatingText(chassis.position.x, chassis.position.y - 36, 'Nhào lộn!', '#0e8ba3');
           this.emitBurst(chassis.position.x, chassis.position.y, '#facc15', 14);
           this.callbacks.onFlipBonus?.(this.flipCount);
         }
@@ -1348,17 +1491,17 @@ export class InkPhysicsWorld {
       }
     } else if (this.player) {
       this.flippedSec = 0;
-      const moveForce = 0.0018;
-      if (left) {
+      // Chạy vừa sức: đủ tốc độ thì thôi đẩy, nhưng đà có được từ dốc và đường tăng tốc vẫn giữ nguyên.
+      // Bấm ngược chiều thì phanh gắt hơn để đổi hướng là đổi liền.
+      const along = this.player.velocity.x * rightVec.x + this.player.velocity.y * rightVec.y;
+      const dir = (right ? 1 : 0) - (left ? 1 : 0);
+      // Đang chạy thì lăn trơn, buông phím thì mặt giấy ghì lại dần
+      this.player.friction = dir !== 0 ? 0 : 0.04;
+      if (dir !== 0 && along * dir < RUN_SPEED) {
+        const force = along * dir < -0.4 ? 0.0026 : now <= this.groundedUntil ? 0.0017 : 0.0011;
         Matter.Body.applyForce(this.player, this.player.position, {
-          x: -rightVec.x * moveForce,
-          y: -rightVec.y * moveForce
-        });
-      }
-      if (right) {
-        Matter.Body.applyForce(this.player, this.player.position, {
-          x: rightVec.x * moveForce,
-          y: rightVec.y * moveForce
+          x: rightVec.x * force * dir,
+          y: rightVec.y * force * dir
         });
       }
     }
@@ -1476,9 +1619,10 @@ export class InkPhysicsWorld {
           this.addFloatingText(
             st.x,
             st.y - 16,
-            this.vehicleRig ? '★ +25% NITRO' : `★ ${collected}/${this.starZones.length}`,
-            '#fde047'
+            collected === this.starZones.length ? 'Đủ sao rồi!' : 'Được một sao!',
+            '#b8860b'
           );
+          this.lastStarAt = performance.now();
           this.callbacks.onStarCollect?.(collected, this.starZones.length);
         }
       }
@@ -1505,7 +1649,7 @@ export class InkPhysicsWorld {
     const primary = this.vehicleRig ? this.vehicleRig.chassis : this.player;
     if (primary && !this.won) {
       const spd = Math.hypot(primary.velocity.x, primary.velocity.y);
-      if (primary.position.y > this.canvas.height - 65 && spd < 0.35 && !left && !right) {
+      if (primary.position.y > this.worldH - 65 && spd < 0.35 && !left && !right) {
         this.stuckSec += FIXED_DT_SEC;
       } else {
         this.stuckSec = 0;
@@ -1546,6 +1690,7 @@ export class InkPhysicsWorld {
     const tick = (now: number) => {
       this.rafId = requestAnimationFrame(tick);
 
+      if (!this.running) return;
       if (this.lastFrame === null) {
         this.lastFrame = now;
       }
@@ -1553,6 +1698,10 @@ export class InkPhysicsWorld {
       this.lastFrame = now;
 
       const clampedDelta = Math.max(0, Math.min(MAX_FRAME_DT_MS, rawDelta));
+      if (performance.now() < this.wakeUntil) {
+        this.render();
+        return;
+      }
       this.accumulatorMs += clampedDelta;
 
       let steps = 0;
@@ -1567,14 +1716,30 @@ export class InkPhysicsWorld {
     this.rafId = requestAnimationFrame(tick);
   }
 
+  private getWakeProgress(): number {
+    const now = performance.now();
+    if (now >= this.wakeUntil || this.wakeUntil <= this.wakeStart) return 1;
+    return (now - this.wakeStart) / (this.wakeUntil - this.wakeStart);
+  }
+
   private render(): void {
+    if (typeof this.ctx.setTransform === 'function') {
+      this.ctx.setTransform(this.renderScale, 0, 0, this.renderScale, 0, 0);
+    }
     renderPhysicsScene(this.ctx, {
-      width: this.canvas.width,
-      height: this.canvas.height,
+      width: this.worldW,
+      height: this.worldH,
       now: performance.now(),
       reducedMotion: this.reducedMotion,
       shakeStrength: this.shakeStrength,
       backgroundCanvas: this.backgroundCanvas,
+      scene: this.scene,
+      stains: this.stains,
+      hudScale: this.hudScale,
+      liveInk: this.liveInk,
+      wake: this.getWakeProgress(),
+      lastHurtAt: this.lastHurtAt,
+      lastStarAt: this.lastStarAt,
       liveArActive: this.liveArActive,
       staticBodies: this.staticBodies,
       showDebugColliders: this.showDebugColliders,
@@ -1618,6 +1783,7 @@ export class InkPhysicsWorld {
     Matter.World.clear(this.engine.world, false);
     Matter.Engine.clear(this.engine);
     this.backgroundCanvas = null;
+    this.scene = null;
 
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);

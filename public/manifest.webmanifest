@@ -1,13 +1,13 @@
 {
-  "name": "InkAlive — Paper-to-Physics Vision Game Studio",
+  "name": "InkAlive: vẽ gì, chạy nấy",
   "short_name": "InkAlive",
-  "description": "Biến bản vẽ trên giấy A4 thành màn chơi vật lý 2D ngay trên trình duyệt — 9 màu mực CV, Web Worker Live-AR, Cổng Hồng, Cửa Xoay & QR Offline.",
+  "description": "Vẽ lên giấy hoặc trên màn hình, rồi xem chính nét bút của bạn sống dậy và chạy đi.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#090d16",
-  "theme_color": "#090d16",
+  "background_color": "#1f4a43",
+  "theme_color": "#1f4a43",
   "lang": "vi",
   "icons": [
     {

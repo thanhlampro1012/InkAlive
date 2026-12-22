@@ -6,6 +6,7 @@
 import Matter from 'matter-js';
 import type { GhostFrame } from './vaultStore';
 import type { Point2D, InkZone } from '../vision/inkPipeline';
+import type { InkScene } from './inkScene';
 
 export interface Particle {
   x: number;
@@ -28,6 +29,13 @@ export interface FloatingText {
   color: string;
   life: number;
   maxLife: number;
+}
+
+export interface InkStain {
+  x: number;
+  y: number;
+  seed: number;
+  size: number;
 }
 
 export interface RuntimeStar {
@@ -67,6 +75,8 @@ export interface VehicleRig {
   axles: [Matter.Constraint, Matter.Constraint];
   wheelRadii: [number, number];
   wheelbase: number;
+  /** Trọng tâm khung xe theo toạ độ bản vẽ gốc, để đặt mảnh mực đúng chỗ */
+  paperOrigin?: Point2D;
 }
 
 export interface WinRunSummary {
@@ -119,6 +129,17 @@ export interface PhysicsRenderState {
   reducedMotion: boolean;
   shakeStrength: number;
   backgroundCanvas: HTMLCanvasElement | null;
+  scene: InkScene | null;
+  /** Vết mực để lại sau mỗi lần chạm gai */
+  stains: InkStain[];
+  /** Nét đang vẽ thêm trong lúc chơi, chưa thành vật thể */
+  /** Phóng chữ ghi bên lề khi tờ giấy hiện nhỏ trên điện thoại */
+  hudScale: number;
+  liveInk: HTMLCanvasElement | null;
+  /** 0 → 1: bản vẽ đang tỉnh dậy; 1 là đã chơi */
+  wake: number;
+  lastHurtAt: number;
+  lastStarAt: number;
   liveArActive: boolean;
   staticBodies: Matter.Body[];
   showDebugColliders: boolean;

@@ -143,6 +143,40 @@ function closeWheelMask(roleGrid: InkRole[], gw: number, gh: number): Uint8Array
   return out;
 }
 
+/** Phép kéo giãn đối xứng biến mảng điểm bầu dục thành tròn; quá dẹt (dưới 0.6) thì giữ nguyên để bị loại. */
+function ovalToCircle(
+  pixels: number[],
+  cx: number,
+  cy: number,
+  gw: number,
+  scaleX: number,
+  scaleY: number
+): [number, number, number] {
+  let xx = 0;
+  let xy = 0;
+  let yy = 0;
+  for (const idx of pixels) {
+    const gx = idx % gw;
+    const dx = (gx + 0.5) * scaleX - cx;
+    const dy = ((idx - gx) / gw + 0.5) * scaleY - cy;
+    xx += dx * dx;
+    xy += dx * dy;
+    yy += dy * dy;
+  }
+  const mean = (xx + yy) / 2;
+  const spread = Math.hypot((xx - yy) / 2, xy);
+  const long = Math.sqrt(mean + spread);
+  const short = Math.sqrt(Math.max(0, mean - spread));
+  if (short < long * 0.6) return [1, 0, 1];
+  const angle = 0.5 * Math.atan2(2 * xy, xx - yy);
+  const c = Math.cos(angle);
+  const n = Math.sin(angle);
+  const size = Math.sqrt(long * short);
+  const a = size / long;
+  const b = size / short;
+  return [a * c * c + b * n * n, (a - b) * c * n, a * n * n + b * c * c];
+}
+
 /**
  * Tìm tất cả ứng viên bánh xe màu tím bằng 8-connectivity (loại trừ hình vuông/tam giác).
  */
@@ -229,73 +263,81 @@ function findWheelCandidates(
     // và 16 cung cho bánh lớn hơn; loại các cung tiếp giáp trực tiếp nét khung đen đè lên mép bánh!
     const numSectors = estRadius < scaleX * 5.2 ? 8 : 16;
     const halfStep = Math.PI / numSectors;
-    const sectorMaxR = new Float32Array(numSectors);
-    const sectorTouchWall = new Uint8Array(numSectors);
-    for (const idx of pixels) {
-      const gx = idx % gw;
-      const gy = (idx - gx) / gw;
-      const dx = (gx + 0.5) * scaleX - cx;
-      const dy = (gy + 0.5) * scaleY - cy;
-      const d = Math.hypot(dx, dy);
-      let ang = Math.atan2(dy, dx) + halfStep;
-      if (ang < 0) ang += Math.PI * 2;
-      if (ang >= Math.PI * 2) ang -= Math.PI * 2;
-      const sector = Math.min(numSectors - 1, Math.floor((ang / (Math.PI * 2)) * numSectors));
-      if (d > sectorMaxR[sector]) sectorMaxR[sector] = d;
+    const measure = (stretch: [number, number, number]): number | null => {
+      const sectorMaxR = new Float32Array(numSectors);
+      const sectorTouchWall = new Uint8Array(numSectors);
+      for (const idx of pixels) {
+        const gx = idx % gw;
+        const gy = (idx - gx) / gw;
+        const rawX = (gx + 0.5) * scaleX - cx;
+        const rawY = (gy + 0.5) * scaleY - cy;
+        const dx = stretch[0] * rawX + stretch[1] * rawY;
+        const dy = stretch[1] * rawX + stretch[2] * rawY;
+        const d = Math.hypot(dx, dy);
+        let ang = Math.atan2(dy, dx) + halfStep;
+        if (ang < 0) ang += Math.PI * 2;
+        if (ang >= Math.PI * 2) ang -= Math.PI * 2;
+        const sector = Math.min(numSectors - 1, Math.floor((ang / (Math.PI * 2)) * numSectors));
+        if (d > sectorMaxR[sector]) sectorMaxR[sector] = d;
 
-      if (
-        (gx > 0 && roleGrid[idx - 1] === 'wall') ||
-        (gx + 1 < gw && roleGrid[idx + 1] === 'wall') ||
-        (gy > 0 && roleGrid[idx - gw] === 'wall') ||
-        (gy + 1 < gh && roleGrid[idx + gw] === 'wall')
-      ) {
-        sectorTouchWall[sector] = 1;
+        if (
+          (gx > 0 && roleGrid[idx - 1] === 'wall') ||
+          (gx + 1 < gw && roleGrid[idx + 1] === 'wall') ||
+          (gy > 0 && roleGrid[idx - gw] === 'wall') ||
+          (gy + 1 < gh && roleGrid[idx + gw] === 'wall')
+        ) {
+          sectorTouchWall[sector] = 1;
+        }
       }
-    }
 
-    let filledSectors = 0;
-    let cleanSectors = 0;
-    for (let s = 0; s < numSectors; s++) {
-      if (sectorMaxR[s] > 0) {
-        filledSectors++;
-        if (!sectorTouchWall[s]) cleanSectors++;
+      let filledSectors = 0;
+      let cleanSectors = 0;
+      for (let s = 0; s < numSectors; s++) {
+        if (sectorMaxR[s] > 0) {
+          filledSectors++;
+          if (!sectorTouchWall[s]) cleanSectors++;
+        }
       }
-    }
-    const minRequiredFilled = numSectors === 8 ? 6 : 12;
-    if (filledSectors < minRequiredFilled) continue;
+      const minRequiredFilled = numSectors === 8 ? 6 : 12;
+      if (filledSectors < minRequiredFilled) return null;
 
-    // Ưu tiên kiểm tra độ tròn trên các cung tự do (không bị nét khung đen 12px đè khuyết mép)
-    const minCleanForSubset = numSectors === 8 ? 4 : 9;
-    const useCleanOnly = cleanSectors >= minCleanForSubset;
+      // Ưu tiên kiểm tra độ tròn trên các cung tự do (không bị nét khung đen 12px đè khuyết mép)
+      const minCleanForSubset = numSectors === 8 ? 4 : 9;
+      const useCleanOnly = cleanSectors >= minCleanForSubset;
 
-    let usedCount = 0;
-    let sumR = 0;
-    let minOuterR = Infinity;
-    let maxOuterR = 0;
-    for (let s = 0; s < numSectors; s++) {
-      if (sectorMaxR[s] <= 0) continue;
-      if (useCleanOnly && sectorTouchWall[s]) continue;
-      usedCount++;
-      sumR += sectorMaxR[s];
-      if (sectorMaxR[s] < minOuterR) minOuterR = sectorMaxR[s];
-      if (sectorMaxR[s] > maxOuterR) maxOuterR = sectorMaxR[s];
-    }
+      let usedCount = 0;
+      let sumR = 0;
+      let minOuterR = Infinity;
+      let maxOuterR = 0;
+      for (let s = 0; s < numSectors; s++) {
+        if (sectorMaxR[s] <= 0) continue;
+        if (useCleanOnly && sectorTouchWall[s]) continue;
+        usedCount++;
+        sumR += sectorMaxR[s];
+        if (sectorMaxR[s] < minOuterR) minOuterR = sectorMaxR[s];
+        if (sectorMaxR[s] > maxOuterR) maxOuterR = sectorMaxR[s];
+      }
 
-    const meanOuterR = sumR / Math.max(1, usedCount);
-    let varR = 0;
-    for (let s = 0; s < numSectors; s++) {
-      if (sectorMaxR[s] <= 0) continue;
-      if (useCleanOnly && sectorTouchWall[s]) continue;
-      const diff = sectorMaxR[s] - meanOuterR;
-      varR += diff * diff;
-    }
-    const cvOuter = Math.sqrt(varR / Math.max(1, usedCount)) / Math.max(1, meanOuterR);
-    // Hình vuông có tỷ lệ max/min ~ 1.41, tam giác ~ 2.0; 8 cung lệch pha tách sạch vuông (<1.38) và giữ tròn r=10..32
-    const maxRadiusRatio = numSectors === 8 ? (estRadius <= 15 ? 1.58 : 1.38) : 1.42;
-    const maxCv = numSectors === 8 ? (estRadius <= 15 ? 0.21 : 0.16) : 0.17;
-    if (cvOuter > maxCv || maxOuterR / Math.max(1, minOuterR) > maxRadiusRatio) continue;
+      const meanOuterR = sumR / Math.max(1, usedCount);
+      let varR = 0;
+      for (let s = 0; s < numSectors; s++) {
+        if (sectorMaxR[s] <= 0) continue;
+        if (useCleanOnly && sectorTouchWall[s]) continue;
+        const diff = sectorMaxR[s] - meanOuterR;
+        varR += diff * diff;
+      }
+      const cvOuter = Math.sqrt(varR / Math.max(1, usedCount)) / Math.max(1, meanOuterR);
+      // Hình vuông có tỷ lệ max/min ~ 1.41, tam giác ~ 2.0; 8 cung lệch pha tách sạch vuông (<1.38) và giữ tròn r=10..32
+      const maxRadiusRatio = numSectors === 8 ? (estRadius <= 15 ? 1.58 : 1.38) : 1.42;
+      const maxCv = numSectors === 8 ? (estRadius <= 15 ? 0.21 : 0.16) : 0.17;
+      if (cvOuter > maxCv || maxOuterR / Math.max(1, minOuterR) > maxRadiusRatio) return null;
 
-    const circularity = aspect * Math.max(0.45, 1 - cvOuter * 2.2);
+      return aspect * Math.max(0.45, 1 - cvOuter * 2.2);
+    };
+
+    // Tay người hay vẽ chấm hơi bầu dục. Kéo hình bầu dục về hình tròn rồi đo lại; hình vuông kéo kiểu gì vẫn là vuông.
+    const circularity = measure([1, 0, 1]) ?? measure(ovalToCircle(pixels, cx, cy, gw, scaleX, scaleY));
+    if (circularity === null) continue;
 
     const clampedRadius = Math.max(minPhysR, Math.min(maxPhysR, estRadius));
     candidates.push({
