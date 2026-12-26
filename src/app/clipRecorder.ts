@@ -48,23 +48,37 @@ export class ClipRecorder {
   public start(canvas: HTMLCanvasElement, onDone: (clip: Blob) => void): boolean {
     const mimeType = pickClipType((t) => MediaRecorder.isTypeSupported(t));
     if (!mimeType || this.recorder) return false;
-    const stream = canvas.captureStream(30);
-    const recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 5_000_000 });
-    const chunks: Blob[] = [];
-    recorder.ondataavailable = (e) => {
-      if (e.data.size > 0) chunks.push(e.data);
-    };
-    recorder.onstop = () => {
-      stream.getTracks().forEach((t) => t.stop());
+    let stream: MediaStream | null = null;
+    try {
+      stream = canvas.captureStream(30);
+      const recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 5_000_000 });
+      const chunks: Blob[] = [];
+      let finished = false;
+      const cleanupAndDeliver = (deliverChunks: boolean) => {
+        if (finished) return;
+        finished = true;
+        stream?.getTracks().forEach((t) => t.stop());
+        if (this.timer !== null) window.clearTimeout(this.timer);
+        this.timer = null;
+        if (this.recorder === recorder) this.recorder = null;
+        onDone(new Blob(deliverChunks ? chunks : [], { type: mimeType.split(';')[0] }));
+      };
+      recorder.ondataavailable = (e) => {
+        if (e.data.size > 0) chunks.push(e.data);
+      };
+      recorder.onerror = () => cleanupAndDeliver(false);
+      recorder.onstop = () => cleanupAndDeliver(true);
+      recorder.start(500);
+      this.recorder = recorder;
+      this.timer = window.setTimeout(() => this.stop(), CLIP_MAX_MS);
+      return true;
+    } catch {
+      stream?.getTracks().forEach((t) => t.stop());
       if (this.timer !== null) window.clearTimeout(this.timer);
       this.timer = null;
       this.recorder = null;
-      onDone(new Blob(chunks, { type: mimeType.split(';')[0] }));
-    };
-    recorder.start(500);
-    this.recorder = recorder;
-    this.timer = window.setTimeout(() => this.stop(), CLIP_MAX_MS);
-    return true;
+      return false;
+    }
   }
 
   public stop(): void {

@@ -2,7 +2,8 @@
  * Chạy được khi mất mạng: trang HTML lấy bản mới trước, các tệp còn lại lấy từ bộ nhớ đệm trước.
  */
 
-const CACHE_NAME = 'inkalive-v7';
+const CACHE_PREFIX = 'inkalive-';
+const CACHE_NAME = 'inkalive-v8';
 const PRECACHE_REL = [
   './',
   './index.html',
@@ -33,7 +34,11 @@ self.addEventListener('activate', (event) => {
     caches
       .keys()
       .then((keys) =>
-        Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+        Promise.all(
+          keys
+            .filter((k) => k.startsWith(CACHE_PREFIX) && k !== CACHE_NAME)
+            .map((k) => caches.delete(k))
+        )
       )
       .then(() => self.clients.claim())
   );
@@ -62,21 +67,27 @@ self.addEventListener('fetch', (event) => {
           }
           return res;
         })
-        .catch(() => caches.match(indexUrl).then((cached) => cached || caches.match(req)))
+        .catch(() =>
+          caches.open(CACHE_NAME).then((cache) =>
+            cache.match(indexUrl, { ignoreSearch: true }).then((cached) => cached || cache.match(req, { ignoreSearch: true }))
+          )
+        )
     );
     return;
   }
 
   event.respondWith(
-    caches.match(req).then((cached) => {
-      if (cached) return cached;
-      return fetch(req).then((res) => {
-        if (res && res.ok && res.type === 'basic') {
-          const copy = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)).catch(() => {});
-        }
-        return res;
-      });
-    })
+    caches.open(CACHE_NAME).then((cache) =>
+      cache.match(req).then((cached) => {
+        if (cached) return cached;
+        return fetch(req).then((res) => {
+          if (res && res.ok && res.type === 'basic') {
+            const copy = res.clone();
+            cache.put(req, copy).catch(() => {});
+          }
+          return res;
+        });
+      })
+    )
   );
 });

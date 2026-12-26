@@ -533,7 +533,11 @@ export function encodePicture(img: Pixels, maxChars = 1300): EncodedPicture {
   return best!;
 }
 
+const MAX_TOKEN_CHARS = 32_768;
+const MAX_TOTAL_POINTS = 20_000;
+
 export function decodePicture(token: string): PictureShape[] | null {
+  if (!token || token.length > MAX_TOKEN_CHARS) return null;
   const bytes = base64UrlToBytes(token);
   if (!bytes || bytes.length < 4 || bytes[0] !== PICTURE_VERSION) return null;
   const end = bytes.length - 2;
@@ -555,6 +559,7 @@ export function decodePicture(token: string): PictureShape[] | null {
   const count = varint();
   if (!(count <= 4000)) return null;
   const shapes: PictureShape[] = [];
+  let totalPoints = 0;
   let x = 0;
   let y = 0;
   for (let i = 0; i < count; i++) {
@@ -563,9 +568,15 @@ export function decodePicture(token: string): PictureShape[] | null {
     const color = head >> 2;
     const kind = KINDS[head & 3];
     if (color >= PICTURE_COLORS.length) return null;
-    const width = kind === 'line' || kind === 'ring' ? bytes[at++] : 0;
+    let width = 0;
+    if (kind === 'line' || kind === 'ring') {
+      if (at >= end) return null;
+      width = bytes[at++];
+    }
     const n = varint();
     if (!(n >= 1 && n <= 4000)) return null;
+    totalPoints += n;
+    if (totalPoints > MAX_TOTAL_POINTS) return null;
     const points: Point2D[] = [];
     for (let k = 0; k < n; k++) {
       x += unzigzag(varint());

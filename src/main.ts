@@ -2946,7 +2946,9 @@ async function deliverClip(clip: Blob): Promise<void> {
   const a = document.createElement('a');
   a.href = url;
   a.download = file.name;
+  document.body.appendChild(a);
   a.click();
+  a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
   showToast('Đã lưu đoạn phim vào thư mục tải về.');
 }
