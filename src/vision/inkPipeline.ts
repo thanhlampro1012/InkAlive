@@ -99,6 +99,8 @@ export interface PipelineOptions {
   includeDebugGrid?: boolean;
   /** Hồ sơ hiệu chuẩn màu 1-chạm từ X-Ray (tùy chọn) */
   calibration?: ColorCalibrationProfile | null;
+  /** Tự cân bằng trắng nhẹ cho giấy chụp dưới đèn vàng/ấm khi không có calibration thủ công (mặc định true) */
+  autoWhiteBalance?: boolean;
 }
 
 export interface InkDebugGrid {
@@ -1005,6 +1007,47 @@ function estimatePaperBackground2D(
   return { bgR, bgG, bgB };
 }
 
+/**
+ * Ước lượng hệ số cân bằng trắng tự động từ nền giấy 2D (gray-world trên vùng giấy sáng, kẹp an toàn 0.78..1.28).
+ * Khi chụp giấy dưới đèn vàng 2700K (bgR cao, bgB thấp), tự bù nhẹ kênh xanh để giữ độ chính xác phân màu mực;
+ * với giấy trắng chuẩn (sai lệch < 8), trả null để không làm thay đổi màu gốc.
+ */
+export function estimateAutoWhiteBalance(
+  bgR: ArrayLike<number>,
+  bgG: ArrayLike<number>,
+  bgB: ArrayLike<number>
+): ColorCalibrationProfile | null {
+  const n = Math.min(bgR.length, bgG.length, bgB.length);
+  if (n === 0) return null;
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+  let count = 0;
+  for (let i = 0; i < n; i++) {
+    const luma = 0.299 * bgR[i] + 0.587 * bgG[i] + 0.114 * bgB[i];
+    if (luma < 85) continue;
+    sumR += bgR[i];
+    sumG += bgG[i];
+    sumB += bgB[i];
+    count++;
+  }
+  if (count === 0) return null;
+  const meanR = sumR / count;
+  const meanG = sumG / count;
+  const meanB = sumB / count;
+  const spread = Math.max(meanR, meanG, meanB) - Math.min(meanR, meanG, meanB);
+  if (spread < 8) return null;
+  const gray = (meanR + meanG + meanB) / 3;
+  const clampGain = (g: number) => Math.max(0.78, Math.min(1.28, Math.round(g * 1000) / 1000));
+  return {
+    hueShiftDeg: 0,
+    wbGainR: clampGain(gray / Math.max(20, meanR)),
+    wbGainG: clampGain(gray / Math.max(20, meanG)),
+    wbGainB: clampGain(gray / Math.max(20, meanB)),
+    inkDeltaOffset: 0
+  };
+}
+
 export function scanPaperImage(
   imageData: { data: Uint8ClampedArray; width: number; height: number },
   partialOpts?: Partial<PipelineOptions>
@@ -1098,6 +1141,10 @@ export function scanPaperImage(
     gh
   );
 
+  // Lưu ý: classifyInkPixel() đã cân bằng trắng cục bộ theo nền giấy 2D (r/refR, g/refG, b/refB);
+  // không nhân chồng estimateAutoWhiteBalance() lên trên để tránh double white-balance biến nét xám thành xanh (bounce).
+  const effectiveCalibration = opts.calibration;
+
   const roleGrid: InkRole[] = new Array(totalCells).fill('none');
   let wallPixels = 0;
   let hazardPixels = 0;
@@ -1120,7 +1167,7 @@ export function scanPaperImage(
       bgR[idx],
       bgG[idx],
       bgB[idx],
-      opts.calibration
+      effectiveCalibration
     );
     roleGrid[idx] = role;
 

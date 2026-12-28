@@ -22,7 +22,7 @@ import {
   drawVideoCoverToContext
 } from './app/cameraController';
 import { CampaignController } from './app/campaignController';
-import { CLIP_MAX_MS, clipFileName, ClipRecorder } from './app/clipRecorder';
+import { CLIP_MAX_MS, clipFileName, ClipRecorder, exportScorecardPng, scorecardFileName } from './app/clipRecorder';
 import { gradeRun } from './app/gradeSheet';
 import { renderSampleSheetsList, renderVaultItemsList } from './app/libraryController';
 import { QuadEditorController } from './app/quadEditorController';
@@ -32,6 +32,7 @@ import {
   getBestScore,
   getLevelRecord,
   hashLevelKey,
+  hydrateVaultFromIndexedDb,
   importVaultPackJson,
   listVaultLevels,
   loadCalibrationProfile,
@@ -2915,15 +2916,26 @@ btnScanPlay.addEventListener('click', (e) => {
   wakeDrawing();
 });
 
-// --- Quay lại thành phim ---
+// --- Quay lại thành phim (fallback xuất ảnh PNG scorecard khi iOS/trình duyệt không hỗ trợ MediaRecorder) ---
 const clipRecorder = new ClipRecorder();
-if (!ClipRecorder.isSupported()) btnRecord.classList.add('hidden');
+const clipSupported = ClipRecorder.isSupported();
+if (!clipSupported) {
+  btnRecord.textContent = 'Lưu ảnh màn chơi (PNG)';
+}
+
+void hydrateVaultFromIndexedDb().then(() => {
+  renderVaultList();
+});
 
 function syncRecordUi(): void {
   const on = clipRecorder.isRecording();
   recordingPillEl.classList.toggle('hidden', !on);
   btnRecord.setAttribute('aria-pressed', String(on));
-  btnRecord.textContent = on ? 'Dừng quay và lưu phim' : 'Quay lại thành phim';
+  btnRecord.textContent = clipSupported
+    ? on
+      ? 'Dừng quay và lưu phim'
+      : 'Quay lại thành phim'
+    : 'Lưu ảnh màn chơi (PNG)';
 }
 
 async function deliverClip(clip: Blob): Promise<void> {
@@ -2956,6 +2968,24 @@ async function deliverClip(clip: Blob): Promise<void> {
 btnRecord.addEventListener('click', (e) => {
   blurMouseClickedButton(btnRecord, e);
   closeMoreMenu();
+  if (!clipSupported) {
+    void exportScorecardPng(gameCanvas).then((png) => {
+      if (!png) {
+        showToast('Không xuất được ảnh PNG từ khung vẽ.');
+        return;
+      }
+      const url = URL.createObjectURL(png);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = scorecardFileName(currentLevelTitle);
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      showToast('Đã lưu ảnh màn chơi (PNG) vào thư mục tải về.');
+    });
+    return;
+  }
   if (clipRecorder.isRecording()) {
     clipRecorder.stop();
     return;

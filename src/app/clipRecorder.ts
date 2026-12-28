@@ -29,6 +29,31 @@ export function clipFileName(title: string, mimeType: string): string {
   return `${slug || 'ban-ve'}.${mimeType.includes('mp4') ? 'mp4' : 'webm'}`;
 }
 
+export function scorecardFileName(title: string): string {
+  const slug = title
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return `${slug || 'ban-ve'}-scorecard.png`;
+}
+
+/**
+ * Phương án dự phòng xuất ảnh PNG scorecard cho iOS Safari / trình duyệt không hỗ trợ MediaRecorder.
+ */
+export function exportScorecardPng(canvas: HTMLCanvasElement): Promise<Blob | null> {
+  return new Promise((resolve) => {
+    try {
+      canvas.toBlob((blob) => resolve(blob), 'image/png');
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
 export class ClipRecorder {
   private recorder: MediaRecorder | null = null;
   private timer: number | null = null;

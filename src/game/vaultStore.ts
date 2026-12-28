@@ -44,8 +44,169 @@ const KEY_DRAFT = 'inkalive:draft:v1';
 const KEY_CALIBRATION = 'inkalive:calibration:v1';
 const KEY_CAMPAIGN = 'inkalive:campaign:v1';
 const KEY_SCORES = 'inkalive:scores:v1';
-export const MAX_VAULT_ITEMS = 24;
+export const MAX_VAULT_ITEMS = 120;
+const MAX_LOCALSTORAGE_VAULT_ITEMS = 24;
+const IDB_NAME = 'inkalive_vault_db';
+const IDB_STORE = 'kv';
+const IDB_VAULT_KEY = 'vault_levels_v2';
 const MAX_RECORDS = 60;
+
+// Bộ nhớ đệm InkVault trong phiên (ưu tiên đồng bộ từ IndexedDB, giữ fallback localStorage an toàn)
+let vaultCache: VaultLevel[] | null = null;
+let idbHydrated = false;
+let idbAvailable = typeof indexedDB !== 'undefined';
+let idbHydratePromise: Promise<VaultLevel[]> | null = null;
+let pendingIdbMutations: Array<(base: VaultLevel[]) => VaultLevel[]> = [];
+
+interface VaultIdbRecord {
+  initialized: true;
+  levels: VaultLevel[];
+}
+
+function openVaultIdb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') {
+    idbAvailable = false;
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) {
+          db.createObjectStore(IDB_STORE);
+        }
+      };
+      req.onsuccess = () => {
+        idbAvailable = true;
+        resolve(req.result);
+      };
+      req.onerror = () => {
+        idbAvailable = false;
+        resolve(null);
+      };
+    } catch {
+      idbAvailable = false;
+      resolve(null);
+    }
+  });
+}
+
+async function idbGetVaultRecord(): Promise<VaultIdbRecord | null> {
+  const db = await openVaultIdb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).get(IDB_VAULT_KEY);
+      req.onsuccess = () => {
+        const val = req.result;
+        db.close();
+        if (val && typeof val === 'object' && (val as VaultIdbRecord).initialized === true && Array.isArray((val as VaultIdbRecord).levels)) {
+          resolve({ initialized: true, levels: sanitizeVaultEntries((val as VaultIdbRecord).levels) });
+        } else if (Array.isArray(val)) {
+          resolve({ initialized: true, levels: sanitizeVaultEntries(val) });
+        } else {
+          resolve(null);
+        }
+      };
+      req.onerror = () => {
+        db.close();
+        resolve(null);
+      };
+    } catch {
+      db.close();
+      resolve(null);
+    }
+  });
+}
+
+async function idbSetVault(items: VaultLevel[]): Promise<boolean> {
+  const db = await openVaultIdb();
+  if (!db) return false;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      const record: VaultIdbRecord = { initialized: true, levels: items.slice(0, MAX_VAULT_ITEMS) };
+      tx.objectStore(IDB_STORE).put(record, IDB_VAULT_KEY);
+      tx.oncomplete = () => {
+        db.close();
+        resolve(true);
+      };
+      tx.onerror = () => {
+        db.close();
+        idbAvailable = false;
+        resolve(false);
+      };
+    } catch {
+      db.close();
+      idbAvailable = false;
+      resolve(false);
+    }
+  });
+}
+
+function sanitizeVaultEntries(arr: unknown[]): VaultLevel[] {
+  const clean: VaultLevel[] = [];
+  for (const item of arr) {
+    if (!item || typeof item !== 'object') continue;
+    const v = item as Record<string, unknown>;
+    if (typeof v.id !== 'string' || typeof v.token !== 'string' || v.token.length < 4) continue;
+    clean.push({
+      id: v.id,
+      name: typeof v.name === 'string' && v.name.trim() ? v.name.trim().slice(0, 48) : 'Màn vẽ A4',
+      token: v.token,
+      isVehicle: Boolean(v.isVehicle),
+      segmentCount: Number.isFinite(Number(v.segmentCount)) ? Number(v.segmentCount) : 0,
+      savedAt: typeof v.savedAt === 'number' && Number.isFinite(v.savedAt) ? v.savedAt : 0
+    });
+  }
+  return clean.slice(0, MAX_VAULT_ITEMS);
+}
+
+/**
+ * Khởi động & migrate tự động 1 lần từ localStorage sang IndexedDB (gỡ trần 24 bức, không mất tranh cũ
+ * và không bao giờ hồi sinh tranh đã xóa nhờ cờ initialized trong bản ghi IDB).
+ */
+export async function hydrateVaultFromIndexedDb(): Promise<VaultLevel[]> {
+  if (idbHydratePromise) return idbHydratePromise;
+  idbHydratePromise = (async () => {
+    const fromLs = readVaultFromLocalStorage();
+    const record = await idbGetVaultRecord();
+    // Nếu IDB đã khởi tạo (kể cả rỗng do người dùng xóa hết), dùng trực tiếp danh sách IDB làm nguồn gốc.
+    let base = record ? record.levels : fromLs;
+    // Áp lại theo đúng thứ tự các thao tác lưu/xóa/khôi phục xảy ra trước khi IDB kịp mở xong.
+    if (pendingIdbMutations.length > 0) {
+      const queue = pendingIdbMutations.splice(0);
+      for (const mutate of queue) {
+        base = mutate(base).slice(0, MAX_VAULT_ITEMS);
+      }
+      await idbSetVault(base);
+    } else if (!record && fromLs.length > 0) {
+      await idbSetVault(fromLs);
+    }
+    vaultCache = base.slice();
+    idbHydrated = true;
+    const storage = getStorage();
+    if (storage) {
+      try {
+        storage.setItem(KEY_VAULT, JSON.stringify(base.slice(0, MAX_LOCALSTORAGE_VAULT_ITEMS)));
+      } catch {
+        // ignore quota
+      }
+    }
+    return base;
+  })();
+  return idbHydratePromise;
+}
+
+export function resetVaultMemoryCacheForTests(): void {
+  vaultCache = null;
+  idbHydrated = false;
+  idbAvailable = typeof indexedDB !== 'undefined';
+  idbHydratePromise = null;
+  pendingIdbMutations = [];
+}
 
 export type CampaignMedal = 'gold' | 'silver' | 'bronze';
 
@@ -288,8 +449,8 @@ export function recordLevelCompletion(
   return { record: nextRecord, isNewBest, starsEarned };
 }
 
-// --- Thư viện InkVault ---
-export function listVaultLevels(): VaultLevel[] {
+// --- Thư viện InkVault (IndexedDB 120 bức + fallback localStorage tự động) ---
+function readVaultFromLocalStorage(): VaultLevel[] {
   const storage = getStorage();
   if (!storage) return [];
   try {
@@ -297,24 +458,44 @@ export function listVaultLevels(): VaultLevel[] {
     if (!raw) return [];
     const arr = JSON.parse(raw) as unknown[];
     if (!Array.isArray(arr)) return [];
-    const clean: VaultLevel[] = [];
-    for (const item of arr) {
-      if (!item || typeof item !== 'object') continue;
-      const v = item as Record<string, unknown>;
-      if (typeof v.id !== 'string' || typeof v.token !== 'string' || v.token.length < 4) continue;
-      clean.push({
-        id: v.id,
-        name: typeof v.name === 'string' && v.name.trim() ? v.name.trim().slice(0, 48) : 'Màn vẽ A4',
-        token: v.token,
-        isVehicle: Boolean(v.isVehicle),
-        segmentCount: Number.isFinite(Number(v.segmentCount)) ? Number(v.segmentCount) : 0,
-        savedAt: typeof v.savedAt === 'number' && Number.isFinite(v.savedAt) ? v.savedAt : 0
-      });
-    }
-    return clean;
+    return sanitizeVaultEntries(arr);
   } catch {
     return [];
   }
+}
+
+function persistVault(next: VaultLevel[], mutation?: (base: VaultLevel[]) => VaultLevel[]): boolean {
+  const clamped = next.slice(0, MAX_VAULT_ITEMS);
+  vaultCache = clamped;
+  const hasIdb = typeof indexedDB !== 'undefined' && idbAvailable;
+  if (hasIdb) {
+    if (idbHydrated) {
+      void idbSetVault(clamped);
+    } else if (mutation) {
+      // Chưa đọc xong IDB: ghi nhận phép biến đổi để áp lên dữ liệu IDB gốc, tránh ghi đè xóa bức #25..#120
+      pendingIdbMutations.push(mutation);
+      void hydrateVaultFromIndexedDb();
+    }
+  }
+  const storage = getStorage();
+  let lsSaved = false;
+  if (storage) {
+    try {
+      // Giữ tối đa 24 bức mới nhất trong localStorage làm bản dự phòng nhanh, toàn bộ <=120 bức lưu ở IndexedDB
+      storage.setItem(KEY_VAULT, JSON.stringify(clamped.slice(0, MAX_LOCALSTORAGE_VAULT_ITEMS)));
+      lsSaved = true;
+    } catch {
+      lsSaved = false;
+    }
+  }
+  return lsSaved || (hasIdb && idbHydrated);
+}
+
+export function listVaultLevels(): VaultLevel[] {
+  if (vaultCache !== null && (idbHydrated || typeof indexedDB !== 'undefined')) {
+    return vaultCache.slice();
+  }
+  return readVaultFromLocalStorage();
 }
 
 export function saveVaultLevel(input: {
@@ -334,49 +515,26 @@ export function saveVaultLevel(input: {
     savedAt: Date.now()
   };
 
+  const applySave = (base: VaultLevel[]) => [entry, ...base.filter((item) => item.token !== input.token)].slice(0, MAX_VAULT_ITEMS);
   const deduped = [entry, ...list.filter((item) => item.token !== input.token)];
   const evictedName = deduped.length > MAX_VAULT_ITEMS ? deduped[MAX_VAULT_ITEMS].name : undefined;
   const next = deduped.slice(0, MAX_VAULT_ITEMS);
-  let saved = false;
-  const storage = getStorage();
-  if (storage) {
-    try {
-      storage.setItem(KEY_VAULT, JSON.stringify(next));
-      saved = true;
-    } catch {
-      saved = false;
-    }
-  }
+  const saved = persistVault(next, applySave);
   return { ...entry, saved, evictedName };
 }
 
 export function deleteVaultLevel(id: string): VaultLevel[] {
-  const next = listVaultLevels().filter((item) => item.id !== id);
-  const storage = getStorage();
-  if (storage) {
-    try {
-      storage.setItem(KEY_VAULT, JSON.stringify(next));
-    } catch {
-      // ignore
-    }
-  }
+  const applyDel = (base: VaultLevel[]) => base.filter((item) => item.id !== id);
+  const next = applyDel(listVaultLevels());
+  persistVault(next, applyDel);
   return next;
 }
 
 export function restoreVaultLevel(entry: VaultLevel): boolean {
-  const list = listVaultLevels();
-  const next = [entry, ...list.filter((item) => item.id !== entry.id && item.token !== entry.token)].slice(
-    0,
-    MAX_VAULT_ITEMS
-  );
-  const storage = getStorage();
-  if (!storage) return false;
-  try {
-    storage.setItem(KEY_VAULT, JSON.stringify(next));
-    return true;
-  } catch {
-    return false;
-  }
+  const applyRestore = (base: VaultLevel[]) =>
+    [entry, ...base.filter((item) => item.id !== entry.id && item.token !== entry.token)].slice(0, MAX_VAULT_ITEMS);
+  const next = applyRestore(listVaultLevels());
+  return persistVault(next, applyRestore);
 }
 
 export function exportVaultPackJson(): string {
@@ -439,9 +597,12 @@ export function importVaultPackJson(rawJson: string): { imported: number; total:
     const freeSlots = Math.max(0, MAX_VAULT_ITEMS - existing.length);
     const toInsert = added.slice(0, freeSlots);
     const merged = [...toInsert, ...existing];
-    const storage = getStorage();
-    if (storage && toInsert.length > 0) {
-      storage.setItem(KEY_VAULT, JSON.stringify(merged));
+    if (toInsert.length > 0) {
+      persistVault(merged, (base) => {
+        const seen = new Set(base.map((b) => b.token));
+        const fresh = toInsert.filter((t) => !seen.has(t.token));
+        return [...fresh, ...base].slice(0, MAX_VAULT_ITEMS);
+      });
     }
     return {
       imported: toInsert.length,
