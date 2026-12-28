@@ -121,7 +121,9 @@ async function idbGetVaultRecord(): Promise<VaultIdbRecord | null> {
   });
 }
 
-async function idbSetVault(items: VaultLevel[]): Promise<boolean> {
+let idbWriteQueue: Promise<boolean> = Promise.resolve(true);
+
+async function idbSetVaultImmediate(items: VaultLevel[]): Promise<boolean> {
   const db = await openVaultIdb();
   if (!db) return false;
   return new Promise((resolve) => {
@@ -144,6 +146,13 @@ async function idbSetVault(items: VaultLevel[]): Promise<boolean> {
       resolve(false);
     }
   });
+}
+
+function idbSetVault(items: VaultLevel[]): Promise<boolean> {
+  const snapshot = items.slice(0, MAX_VAULT_ITEMS);
+  const next = idbWriteQueue.then(() => idbSetVaultImmediate(snapshot));
+  idbWriteQueue = next.catch(() => false);
+  return next;
 }
 
 function sanitizeVaultEntries(arr: unknown[]): VaultLevel[] {
@@ -175,15 +184,25 @@ export async function hydrateVaultFromIndexedDb(): Promise<VaultLevel[]> {
     const record = await idbGetVaultRecord();
     // Nếu IDB đã khởi tạo (kể cả rỗng do người dùng xóa hết), dùng trực tiếp danh sách IDB làm nguồn gốc.
     let base = record ? record.levels : fromLs;
-    // Áp lại theo đúng thứ tự các thao tác lưu/xóa/khôi phục xảy ra trước khi IDB kịp mở xong.
-    if (pendingIdbMutations.length > 0) {
+    let wroteToIdb = false;
+    // Rút cạn mọi thao tác lưu/xóa/khôi phục phát sinh trước và trong lúc chờ IndexedDB ghi xong.
+    while (pendingIdbMutations.length > 0) {
       const queue = pendingIdbMutations.splice(0);
       for (const mutate of queue) {
         base = mutate(base).slice(0, MAX_VAULT_ITEMS);
       }
       await idbSetVault(base);
-    } else if (!record && fromLs.length > 0) {
+      wroteToIdb = true;
+    }
+    if (!wroteToIdb && !record && fromLs.length > 0) {
       await idbSetVault(fromLs);
+      while (pendingIdbMutations.length > 0) {
+        const queue = pendingIdbMutations.splice(0);
+        for (const mutate of queue) {
+          base = mutate(base).slice(0, MAX_VAULT_ITEMS);
+        }
+        await idbSetVault(base);
+      }
     }
     vaultCache = base.slice();
     idbHydrated = true;
@@ -206,6 +225,7 @@ export function resetVaultMemoryCacheForTests(): void {
   idbAvailable = typeof indexedDB !== 'undefined';
   idbHydratePromise = null;
   pendingIdbMutations = [];
+  idbWriteQueue = Promise.resolve(true);
 }
 
 export type CampaignMedal = 'gold' | 'silver' | 'bronze';

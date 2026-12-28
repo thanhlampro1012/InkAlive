@@ -3,7 +3,7 @@
  */
 
 const CACHE_PREFIX = 'inkalive-';
-const CACHE_NAME = 'inkalive-v8';
+const CACHE_NAME = 'inkalive-v9';
 const PRECACHE_REL = [
   './',
   './index.html',
@@ -69,7 +69,9 @@ self.addEventListener('fetch', (event) => {
         })
         .catch(() =>
           caches.open(CACHE_NAME).then((cache) =>
-            cache.match(indexUrl, { ignoreSearch: true }).then((cached) => cached || cache.match(req, { ignoreSearch: true }))
+            cache
+              .match(indexUrl, { ignoreSearch: true })
+              .then((cached) => cached || cache.match(req, { ignoreSearch: true }) || new Response('Offline', { status: 503 }))
           )
         )
     );
@@ -80,13 +82,15 @@ self.addEventListener('fetch', (event) => {
     caches.open(CACHE_NAME).then((cache) =>
       cache.match(req).then((cached) => {
         if (cached) return cached;
-        return fetch(req).then((res) => {
-          if (res && res.ok && res.type === 'basic') {
-            const copy = res.clone();
-            cache.put(req, copy).catch(() => {});
-          }
-          return res;
-        });
+        return fetch(req)
+          .then((res) => {
+            if (res && res.ok && res.type === 'basic') {
+              const copy = res.clone();
+              cache.put(req, copy).catch(() => {});
+            }
+            return res;
+          })
+          .catch(() => new Response('', { status: 503 }));
       })
     )
   );
